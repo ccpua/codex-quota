@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 enum VPNRecoveryLog {
     static let fileURL = FileManager.default.homeDirectoryForCurrentUser
@@ -120,6 +121,45 @@ struct VPNRecoveryConfiguration: Equatable {
 
 protocol VPNShortcutRunning: AnyObject {
     func run(name: String, completion: @escaping (Result<Void, Error>) -> Void)
+}
+
+/// Restart only the running AmneziaVPN app. Its privileged helper and Wi-Fi
+/// interface are managed by the OS and are not modified here.
+final class AmneziaRecovery: VPNShortcutRunning {
+    struct Failure: LocalizedError { let errorDescription: String? }
+    func run(name: String, completion: @escaping (Result<Void, Error>) -> Void) {
+        let path = "/Applications/AmneziaVPN.app"
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.yourcompany.AmneziaVPN")
+        guard apps.count == 1, let app = apps.first, app.bundleURL?.path == path, !app.isTerminated else {
+            completion(.failure(Failure(errorDescription: "AmneziaVPN is not running or its identity is ambiguous; restart skipped.")))
+            return
+        }
+        guard app.terminate() else {
+            completion(.failure(Failure(errorDescription: "Could not request AmneziaVPN to quit.")))
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            let deadline = Date().addingTimeInterval(15)
+            while !app.isTerminated && Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+            guard app.isTerminated else {
+                DispatchQueue.main.async { completion(.failure(Failure(errorDescription: "AmneziaVPN did not quit within 15 seconds."))) }
+                return
+            }
+            let launcher = Process()
+            launcher.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            launcher.arguments = ["-g", "-a", path]
+            launcher.standardInput = FileHandle.nullDevice
+            launcher.standardOutput = FileHandle.nullDevice
+            launcher.standardError = FileHandle.nullDevice
+            let outcome: Result<Void, Error>
+            do {
+                try launcher.run()
+                launcher.waitUntilExit()
+                outcome = launcher.terminationStatus == 0 ? .success(()) : .failure(Failure(errorDescription: "Could not launch AmneziaVPN."))
+            } catch { outcome = .failure(error) }
+            DispatchQueue.main.async { completion(outcome) }
+        }
+    }
 }
 
 enum SystemVPNState: Equatable {
@@ -325,7 +365,7 @@ final class VPNRecovery {
     var onStatusChange: (() -> Void)?
     var onNetworkCheckRequested: (() -> Void)?
 
-    init(shortcut: VPNShortcutRunning = VPNShortcutLauncher(),
+    init(shortcut: VPNShortcutRunning = AmneziaRecovery(),
          systemVPN: SystemVPNChecking = SystemVPNChecker(),
          cooldown: TimeInterval = 180,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -348,7 +388,7 @@ final class VPNRecovery {
             log(status)
         }
         if reachable && awaitingQuotaNetworkCheck {
-            skip("Quota request failed, but connectivity checks passed. VPN reconnect skipped.")
+            skip("Quota request failed, but connectivity checks passed. AmneziaVPN restart skipped.")
         }
         awaitingQuotaNetworkCheck = false
         if !reachable { reconnectAfterConfirmedOutage() }
@@ -365,7 +405,7 @@ final class VPNRecovery {
     private func reconnectAfterConfirmedOutage() {
         let settings = configuration()
         guard !stopped else { return }
-        guard settings.canRun else { skip("Automatic reconnect is disabled or has no shortcut configured."); return }
+        guard settings.canRun else { skip("Automatic recovery is disabled."); return }
         guard !running else { skip("Reconnect is already running."); return }
         guard !checkingSystemVPN else { return }
         if let lastAttempt, now() - lastAttempt < cooldown {
@@ -380,9 +420,9 @@ final class VPNRecovery {
             guard !self.stopped, !self.networkReachable, self.configuration().canRun else { return }
             switch state {
             case .otherVPNConnected:
-                self.skip("Another system VPN is connected. Amnezia reconnect skipped.")
+                self.skip("Another system VPN is connected. AmneziaVPN restart skipped.")
             case .unavailable:
-                self.skip("Cannot determine system VPN status. Amnezia reconnect skipped.")
+                self.skip("Cannot determine system VPN status. AmneziaVPN restart skipped.")
             case .clear:
                 self.startReconnect()
             }
@@ -394,16 +434,16 @@ final class VPNRecovery {
         lastSkip = nil
         running = true
         lastAttempt = now()
-        log("Running shortcut: \(settings.shortcutName)")
+        log("Restarting AmneziaVPN")
         shortcut.run(name: settings.shortcutName) { [weak self] result in
             guard let self else { return }
             self.running = false
             switch result {
             case .success:
-                self.log("Reconnect launcher finished; checking connectivity: \(settings.shortcutName)")
+                self.log("AmneziaVPN launched; checking connectivity")
                 if !self.stopped { self.onReconnect?() }
             case .failure(let error):
-                self.log("Shortcut failed: \(error.localizedDescription)")
+                self.log("AmneziaVPN restart failed: \(error.localizedDescription)")
             }
         }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 
 func resetCountdown(_ reset: Date?, now: Date = Date()) -> String {
     guard let reset = reset else { return "" }
@@ -161,9 +162,13 @@ func drawQuotaSurface(_ bounds: NSRect, radius: CGFloat) {
         ? NSGradient(starting: NSColor(srgbRed: 0.105, green: 0.12, blue: 0.135, alpha: 1), ending: NSColor(srgbRed: 0.085, green: 0.098, blue: 0.112, alpha: 1))!
         : NSGradient(starting: NSColor(srgbRed: 0.985, green: 0.99, blue: 0.995, alpha: 1), ending: NSColor(srgbRed: 0.955, green: 0.965, blue: 0.975, alpha: 1))!
     gradient.draw(in: bounds, angle: 90)
-    (dark ? NSColor.white.withAlphaComponent(0.13) : NSColor.black.withAlphaComponent(0.12)).setStroke()
-    let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
-    edge.lineWidth = 1; edge.stroke()
+    let edgeWidth: CGFloat = 0.5
+    let edgeInset = edgeWidth / 2
+    quotaAccent(80).withAlphaComponent(dark ? 0.16 : 0.14).setStroke()
+    let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: edgeInset, dy: edgeInset),
+                            xRadius: radius - edgeInset, yRadius: radius - edgeInset)
+    edge.lineWidth = edgeWidth
+    edge.stroke()
     NSGraphicsContext.restoreGraphicsState()
 }
 
@@ -280,11 +285,36 @@ private func codeActivityNumber(_ value: Int) -> String {
 }
 
 final class QuotaCapsuleView: NSView {
+    static let height: CGFloat = 38
+    private static let sidePadding: CGFloat = 14
+    private static let ringDiameter: CGFloat = 18
+    private static let gap: CGFloat = 6
+    private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
     let state: QuotaDisplayState
+    private let valueLine: CTLine
+    private let valueBounds: CGRect
     var onDrag: ((NSEvent) -> Void)?
+
+    private static func valueLayout(for state: QuotaDisplayState) -> (line: CTLine, bounds: CGRect, size: NSSize) {
+        let value = state.remaining.map { "\($0)%" } ?? (state.refreshing ? "···" : "—")
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
+            .font: valueFont,
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+        ]))
+        // Match the visible glyph edge, including the side bearing of the percent sign.
+        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let width = ceil(sidePadding * 2 + ringDiameter + gap + bounds.width)
+        return (line, bounds, NSSize(width: width, height: height))
+    }
+
+    static func fittingSize(for state: QuotaDisplayState) -> NSSize { valueLayout(for: state).size }
+
     init(state: QuotaDisplayState) {
         self.state = state
-        super.init(frame: NSRect(x: 0, y: 0, width: 96, height: 34))
+        let layout = Self.valueLayout(for: state)
+        valueLine = layout.line
+        valueBounds = layout.bounds
+        super.init(frame: NSRect(origin: .zero, size: layout.size))
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(tr("Codex 剩余额度", "Codex remaining quota") + " " + (state.remaining.map { "\($0)%" } ?? "—"))
@@ -294,20 +324,29 @@ final class QuotaCapsuleView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onDrag?(event) }
     override func draw(_ dirtyRect: NSRect) {
-        let ring = NSBezierPath(ovalIn: NSRect(x: 13, y: 10, width: 14, height: 14))
-        ring.lineWidth = 2; (quotaIsDark() ? NSColor.white.withAlphaComponent(0.15) : NSColor.black.withAlphaComponent(0.16)).setStroke(); ring.stroke()
+        let contentWidth = Self.ringDiameter + Self.gap + valueBounds.width
+        let left = bounds.midX - contentWidth / 2
+        let center = NSPoint(x: left + Self.ringDiameter / 2, y: bounds.midY)
+        let strokeWidth: CGFloat = 2
+        let radius = (Self.ringDiameter - strokeWidth) / 2
+        let ring = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        ring.lineWidth = strokeWidth; (quotaIsDark() ? NSColor.white.withAlphaComponent(0.15) : NSColor.black.withAlphaComponent(0.16)).setStroke(); ring.stroke()
         if let remaining = state.remaining, remaining > 0 {
-            let arc = NSBezierPath(); arc.lineWidth = 2; arc.lineCapStyle = .round
-            arc.appendArc(withCenter: NSPoint(x: 20, y: 17), radius: 7, startAngle: 90, endAngle: 90 - CGFloat(remaining) * 3.6, clockwise: true)
+            let arc = NSBezierPath(); arc.lineWidth = strokeWidth; arc.lineCapStyle = .round
+            arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - CGFloat(remaining) * 3.6, clockwise: true)
             (state.warning == nil ? quotaAccent(remaining) : quotaAccent(20)).setStroke(); arc.stroke()
         }
-        let value = state.remaining.map { "\($0)%" } ?? (state.refreshing ? "···" : "—")
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: primaryInk]
-        let size = (value as NSString).size(withAttributes: attributes)
-        (value as NSString).draw(at: NSPoint(x: 36, y: (bounds.height - size.height) / 2 + 0.5), withAttributes: attributes)
+        if let context = NSGraphicsContext.current?.cgContext {
+            context.saveGState()
+            context.setFillColor(primaryInk.cgColor)
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x: left + Self.ringDiameter + Self.gap - valueBounds.minX,
+                                           y: bounds.midY - valueBounds.midY)
+            CTLineDraw(valueLine, context)
+            context.restoreGState()
+        }
         if state.warning != nil {
-            quotaAccent(20).setFill(); NSBezierPath(ovalIn: NSRect(x: 81, y: 15, width: 4, height: 4)).fill()
+            quotaAccent(20).setFill(); NSBezierPath(ovalIn: NSRect(x: center.x - 2, y: center.y - 2, width: 4, height: 4)).fill()
         }
     }
 }
@@ -320,6 +359,84 @@ private class QuotaIconButton: NSButton {
         guard !isHidden, alphaValue > 0.01, bounds.contains(localPoint) else { return nil }
         return self
     }
+}
+
+/// Borderless utility launchers with a background on hover and press.
+private class UtilityToolButton: QuotaIconButton {
+    private static var images: [String: NSImage] = [:]
+    private let artwork: NSImage?
+    private var tracking: NSTrackingArea?
+    private var hovering = false
+    override var isFlipped: Bool { true }
+
+    init(frame: NSRect, resource: String, help: String, accessibilityLabel: String) {
+        if Self.images[resource] == nil,
+           let url = Bundle.main.url(forResource: resource, withExtension: "svg"),
+           let image = NSImage(contentsOf: url) {
+            Self.images[resource] = image
+        }
+        artwork = Self.images[resource]
+        super.init(frame: frame)
+        title = ""; isBordered = false; setButtonType(.momentaryChange)
+        toolTip = help
+        setAccessibilityLabel(accessibilityLabel); setAccessibilityHelp(help)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area); tracking = area
+        // Refresh rebuilds the buttons, including those under a stationary pointer.
+        hovering = false
+        if let window {
+            hovering = !isHiddenOrHasHiddenAncestor && window.isVisible
+                && window.frame.contains(NSEvent.mouseLocation)
+                && bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        }
+        needsDisplay = true
+    }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = quotaIsDark()
+        if isEnabled && (hovering || isHighlighted) {
+            let opacity: CGFloat = isHighlighted ? (dark ? 0.10 : 0.06) : (dark ? 0.07 : 0.035)
+            (dark ? NSColor.white : NSColor.black).withAlphaComponent(opacity).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9).fill()
+        }
+        artwork?.draw(in: NSRect(x: 1, y: isHighlighted ? 0 : -1, width: 34, height: 34), from: .zero, operation: .sourceOver, fraction: isEnabled ? 1 : 0.45, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+    }
+}
+
+private final class CalendarToolButton: UtilityToolButton {
+    init(frame: NSRect) {
+        super.init(frame: frame, resource: "UtilityCalendar",
+                   help: tr("万年历：公历、农历与节日", "Perpetual calendar: dates, lunar calendar and festivals"),
+                   accessibilityLabel: tr("万年历", "Calendar"))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+private final class RulerToolButton: UtilityToolButton {
+    init(frame: NSRect) {
+        super.init(frame: frame, resource: "UtilityRuler",
+                   help: tr("屏幕测量：拖动测距或框选宽高", "Measure distances or select an area to inspect its size"),
+                   accessibilityLabel: tr("屏幕测量", "Measure"))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+private final class ColorPickerToolButton: UtilityToolButton {
+    init(frame: NSRect) {
+        super.init(frame: frame, resource: "UtilityColorPicker",
+                   help: tr("颜色拾取器：从屏幕取色，复制 HEX / RGB", "Pick a screen color and copy HEX / RGB"),
+                   accessibilityLabel: tr("颜色拾取器", "Color picker"))
+    }
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// A small lens that comes alive on interaction, without a permanent idle timer.
@@ -520,6 +637,8 @@ private final class OpenSourcePlaque: NSButton {
 }
 
 final class QuotaCardView: NSView {
+    private static let layoutWidth: CGFloat = 280
+    private static let preferredScale: CGFloat = 1.125
     override var isFlipped: Bool { true }
     let state: QuotaDisplayState
     let contentHeight: CGFloat
@@ -530,6 +649,16 @@ final class QuotaCardView: NSView {
     private(set) var reasonButton: NSButton?
     private(set) var updateButton: NSButton?
     private(set) var openSourceButton: NSButton!
+    private(set) var quitButton: NSButton!
+    private(set) var notepadButton: NSButton!
+    private(set) var rulerButton: NSButton!
+    private(set) var colorPickerButton: NSButton!
+    private(set) var calendarButton: NSButton!
+    var onQuit: (() -> Void)?
+    var onOpenNotepad: (() -> Void)?
+    var onOpenCalendar: (() -> Void)?
+    var onOpenRuler: (() -> Void)?
+    var onOpenColorPicker: (() -> Void)?
     var onShowReason: ((NSButton) -> Void)?
     var onDrag: ((NSEvent) -> Void)?
 
@@ -543,8 +672,9 @@ final class QuotaCardView: NSView {
         let updateHeight: CGFloat = state.availableVersion == nil ? 0 : 26
         let codeHeight: CGFloat = 100
         let headerHeight: CGFloat = 52
-        contentHeight = headerHeight + CGFloat(blockCount) * 122 + errorHeight + benefitHeight + codeHeight + updateHeight + 44
-        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: contentHeight))
+        let toolsHeight: CGFloat = 102
+        contentHeight = headerHeight + CGFloat(blockCount) * 122 + errorHeight + benefitHeight + codeHeight + updateHeight + 44 + toolsHeight
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.layoutWidth, height: contentHeight))
         setAccessibilityElement(false)
         let brand = text("CODEX", x: 20, y: 16, width: 60, size: 12, color: primaryInk, weight: .bold)
         brand.attributedStringValue = NSAttributedString(string: "CODEX", attributes: [.font: brand.font!, .foregroundColor: primaryInk, .kern: 1.4])
@@ -656,7 +786,35 @@ final class QuotaCardView: NSView {
             let card = CodeActivityMetricView(frame: NSRect(x: 20 + CGFloat(index) * 83, y: codeY + 36, width: 74, height: 54), title: value.0, value: value.1, accent: value.2, kind: value.3, status: status)
             addSubview(card)
         }
-        let footerY = codeY + codeHeight
+        let toolsY = codeY + codeHeight
+        let toolsSeparator = NSBox(frame: NSRect(x: 20, y: toolsY, width: 240, height: 1))
+        toolsSeparator.boxType = .separator; addSubview(toolsSeparator)
+        sectionTitle(tr("辅助工具", "Utilities"), y: toolsY + 16, width: 150)
+        let toolFrame = NSRect(x: 20, y: toolsY + 50, width: 36, height: 36)
+        let quitLabel = tr("退出 Codex Quota", "Quit Codex Quota")
+        quitButton = UtilityToolButton(frame: toolFrame, resource: "UtilityQuit", help: quitLabel, accessibilityLabel: quitLabel)
+        notepadButton = UtilityToolButton(frame: toolFrame, resource: "UtilityNotepad",
+                                         help: tr("Markdown 编辑器：实时预览并自动保存", "Markdown editor: live preview and autosave"),
+                                         accessibilityLabel: tr("Markdown 编辑器", "Markdown Editor"))
+        rulerButton = RulerToolButton(frame: toolFrame)
+        colorPickerButton = ColorPickerToolButton(frame: toolFrame)
+        calendarButton = CalendarToolButton(frame: toolFrame)
+        let tools: [(NSButton, Selector)] = [
+            (quitButton, #selector(quitApplication)),
+            (notepadButton, #selector(openNotepad)),
+            (rulerButton, #selector(openRuler)),
+            (colorPickerButton, #selector(openColorPicker)),
+            (calendarButton, #selector(openCalendar))
+        ]
+        let toolStride = (toolsSeparator.frame.width - toolFrame.width) / CGFloat(tools.count - 1)
+        for (index, (button, action)) in tools.enumerated() {
+            button.frame = toolFrame.offsetBy(dx: CGFloat(index) * toolStride, dy: 0)
+            button.target = self
+            button.action = action
+            addSubview(button)
+        }
+
+        let footerY = toolsY + toolsHeight
         let separator = NSBox(frame: NSRect(x: 20, y: footerY, width: 240, height: 1)); separator.boxType = .separator; addSubview(separator)
         text(state.freshness, x: 20, y: footerY + 13, width: 202, size: 9, color: secondaryInk)
         refreshButton = icon("arrow.clockwise", label: tr("立即刷新", "Refresh now") + " · " + refreshIntervalLabel, x: 235, y: footerY + 6, target: target, action: refresh)
@@ -678,8 +836,22 @@ final class QuotaCardView: NSView {
             updateButton?.contentTintColor = quotaAccent(80)
             updateButton?.isEnabled = !state.installingUpdate
         }
+        fit(to: NSSize(width: Self.layoutWidth * Self.preferredScale, height: contentHeight * Self.preferredScale))
     }
     required init?(coder: NSCoder) { fatalError() }
+    func fit(to availableSize: NSSize) {
+        let scale = min(Self.preferredScale, availableSize.width / Self.layoutWidth, availableSize.height / contentHeight)
+        let size = NSSize(width: floor(Self.layoutWidth * scale), height: floor(contentHeight * scale))
+        guard frame.size != size else { return }
+        setFrameSize(size)
+        // Keep the original coordinates for drawing and hit testing at any display scale.
+        setBoundsSize(NSSize(width: Self.layoutWidth, height: contentHeight))
+    }
+    @objc private func quitApplication() { onQuit?() }
+    @objc private func openNotepad() { onOpenNotepad?() }
+    @objc private func openRuler() { onOpenRuler?() }
+    @objc private func openCalendar() { onOpenCalendar?() }
+    @objc private func openColorPicker() { onOpenColorPicker?() }
     @objc private func showReason(_ sender: NSButton) { onShowReason?(sender) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onDrag?(event) }

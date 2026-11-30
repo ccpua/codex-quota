@@ -76,7 +76,7 @@ func runVPNRecoveryTests() throws {
     recovery.quotaFailed(mayBeNetworkFailure: true)
     try expect(requestedChecks == 2 && shortcut.names.isEmpty, "Quota failures must request fresh checks without directly reconnecting")
     recovery.networkCheckCompleted(reachable: true)
-    try expect(recovery.lastMessage?.contains("VPN reconnect skipped") == true, "A healthy check after quota failure must explain why reconnect was skipped")
+    try expect(recovery.lastMessage?.contains("AmneziaVPN restart skipped") == true, "A healthy check after quota failure must explain why recovery was skipped")
     time += 200
     recovery.quotaFailed(mayBeNetworkFailure: true)
     recovery.networkCheckCompleted(reachable: true)

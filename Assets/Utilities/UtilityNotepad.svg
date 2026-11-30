@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="cover" x2="0" y2="1">
+      <stop stop-color="#81aecb"/>
+      <stop offset="0.56" stop-color="#527b9d"/>
+      <stop offset="1" stop-color="#365573"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fffef9"/>
+      <stop offset="0.75" stop-color="#f4f5ee"/>
+      <stop offset="1" stop-color="#dce4df"/>
+    </linearGradient>
+    <linearGradient id="binding">
+      <stop stop-color="#536c82"/>
+      <stop offset="0.45" stop-color="#eef5fa"/>
+      <stop offset="1" stop-color="#6b859b"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="66" cy="109" rx="36" ry="4" fill="#192635" opacity="0.13"/>
+  <rect x="29" y="18" width="71" height="88" rx="8" fill="url(#cover)" stroke="#3a5770"/>
+  <rect x="36" y="24" width="58" height="77" rx="5" fill="#9eafb7"/>
+  <rect x="36" y="22" width="58" height="76" rx="5" fill="url(#paper)" stroke="#b2c0c2"/>
+  <path d="M50 34v52" stroke="#d6a4a4" stroke-width="1.6"/>
+  <path d="M55 46h28m-28 11h25m-25 11h28m-28 11h18" fill="none" stroke="#64819a" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M29 39h13M29 57h13M29 75h13M29 91h13" fill="none" stroke="#2d4660" stroke-width="7" stroke-linecap="round" opacity="0.65"/>
+  <path d="M28 37h13M28 55h13M28 73h13M28 89h13" fill="none" stroke="url(#binding)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M42 24h45M40 99h49" fill="none" stroke="#fff" stroke-width="1.2" stroke-opacity="0.72" stroke-linecap="round"/>
+</svg>

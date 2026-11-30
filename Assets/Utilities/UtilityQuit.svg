@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <path id="door-frame" d="M51 28H37a10 10 0 0 0-10 10v49a10 10 0 0 0 10 10h14"/>
+    <path id="exit-arrow" d="M49 62h52m-19-19 19 19-19 19"/>
+    <linearGradient id="enamel" x1="31" y1="23" x2="75" y2="101" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe2de"/>
+      <stop offset="0.32" stop-color="#f5b4b9"/>
+      <stop offset="0.67" stop-color="#e28d98"/>
+      <stop offset="1" stop-color="#d07988"/>
+    </linearGradient>
+    <linearGradient id="bevel" x1="22" y1="22" x2="88" y2="105" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d69b9f"/>
+      <stop offset="0.55" stop-color="#ad6270"/>
+      <stop offset="1" stop-color="#80434f"/>
+    </linearGradient>
+  </defs>
+
+  <ellipse cx="61" cy="111" rx="38" ry="4" fill="#231b22" opacity="0.08"/>
+  <ellipse cx="59" cy="111" rx="28" ry="2" fill="#231b22" opacity="0.12"/>
+
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 2.5)" stroke="#864753" stroke-width="11">
+      <use xlink:href="#door-frame"/>
+      <use xlink:href="#exit-arrow"/>
+    </g>
+    <g stroke="url(#bevel)" stroke-width="11.5">
+      <use xlink:href="#door-frame"/>
+      <use xlink:href="#exit-arrow"/>
+    </g>
+    <g stroke="url(#enamel)" stroke-width="8.5">
+      <use xlink:href="#door-frame"/>
+      <use xlink:href="#exit-arrow"/>
+    </g>
+    <path d="M51 25H37a13 13 0 0 0-13 13v42 M50 59h43 M83 40l16 16"
+          stroke="#fff4f0" stroke-opacity="0.65" stroke-width="1.6"/>
+  </g>
+</svg>

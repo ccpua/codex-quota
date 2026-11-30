@@ -31,28 +31,34 @@ This version has not been notarized by Apple. If macOS blocks the first launch b
 
 Hover over the capsule to see details, or drag it to move. Right-click to check for updates, change the language, appearance, or refresh interval, or quit.
 
-## Reconnect a VPN when offline
+## Utilities
 
-Recovery runs silently in the background with the existing local shortcut configuration (for example, `reconnect VPN`), without menu controls or a configuration dialog. The internal preferences `vpnReconnectEnabled` and `vpnReconnectShortcutName` control whether it runs and which shortcut it invokes. Without configuration, it does not run.
+Utilities offers Measure and Color Picker. Hover over either icon for details.
 
-Paste the [reconnect script](scripts/reconnect-vpn.applescript) into a **Run AppleScript** action. It reopens a closed main window through the tray's Show menu and selects Home, then waits for the disconnected state specifically before connecting again.
+Click Measure under Utilities, then drag anywhere on screen. The tool uses a graphite control panel, coral crosshair anchors and an attached measurement readout.
 
-The script supports both legacy fixed identifiers and AmneziaVPN 5.1's generated QML identifiers. It matches the `ConnectButton` type without depending on numeric suffixes, and reads or presses a control only when exactly one matches. The updated Home tab is identified by its type and label.
+- **Distance (L):** inspect distance and angle. Drag A / B to adjust endpoints, or drag the line/readout to move the measurement. Shift constrains drawing to 45° increments.
+- **Size (R):** select a rectangle to inspect width × height. Drag inside the rectangle to move the whole selection, or drag any corner to resize; Shift constrains a new selection to a square.
+- **New (N):** draw a new measurement. Esc cancels and restores the previous result; Esc again closes the tool.
+- **Copy (C):** copy the result. Tab switches anchors; arrows nudge by one selected unit (Shift: ten). Drag the panel header to reposition it.
 
-Qt may replace accessibility objects as connection state changes. The script treats temporarily stale references as transitions and keeps polling so a successful reconnection does not produce a false failure. Permission errors still propagate.
+Switch `px` / `pt` for backing pixels or logical screen points. Cross-display distances use each display's scale; width and height are measured along horizontal and vertical segments from the first anchor. No screen recording permission is needed.
 
-When enabled, the app independently probes two general HTTPS endpoints at the refresh interval and reconnects only if neither is reachable. After a suspected quota transport failure, it instead checks the actual ChatGPT quota and OpenAI login endpoints so reachable unrelated sites cannot hide a failed VPN route. Both service routes must respond; a transport failure on either allows recovery. HTTP responses including 401, 403 and 500 still prove connectivity and do not trigger reconnects. Yellow can also indicate a quota error; the warning explains when connectivity checks pass, while skipped recovery details appear only in the log.
+**Color Picker:** click the purple eyedropper icon to use the native macOS screen-sampling magnifier. After selecting a color, the result panel shows a swatch, HEX and RGB; click either value to copy. Use “Pick another color” to resample. Esc cancels sampling and restores the previous result. Values are converted to 8-bit sRGB.
 
-If a same-named Shortcuts-exported application exists in `~/Applications` or `/Applications`, it launches through LaunchServices using that app's own Accessibility authorization. Otherwise it runs `shortcuts run "shortcut name"`. Runs cannot overlap, and attempts are at least 180 seconds apart. The app refreshes quota after completion.
+### Perpetual calendar
 
-Immediately before every actual invocation, the app rereads macOS system VPN state using `scutil --nc list`. Any system VPN in `Connected` state skips that Amnezia reconnect. Unreadable or unrecognized state also skips it. A skipped attempt does not consume cooldown; after the other VPN disconnects, the next outage check reevaluates eligibility. This check never starts or stops other VPNs or guesses from `utun` interfaces. Third-party tunnels absent from the system VPN list are outside its scope.
+Click the calendar icon under Utilities to open a compact 344×448pt calendar. Browse 1900–2100 with Gregorian dates, Chinese lunar dates, the sexagenary year, zodiac and festivals. Click the month heading for a year/month picker, including direct year entry. Rounded controls change months, return to Today and close the window. Select a day for details; arrows move by day/week, Page Up / Page Down change months, and Home returns to today. Dates use the app's selected time zone.
 
-Configure the shortcut and its Accessibility permissions first. macOS may still request permission on first invocation. Recovery execution details are written only to `~/Library/Logs/CodexQuota/vpn-recovery.log`; the UI shows connectivity and quota status. The feature is off by default, and does not modify VPN/shortcut configuration. Operation while locked or without an accessible window depends on the shortcut itself.
+The calendar includes mainland China's nationwide **2024–2027 holiday and make-up workday schedules**, transcribed from State Council General Office annual notices. “休 / 班” badges distinguish days off and compensatory workdays. Selecting a marked day shows its holiday span and duration. Other years retain Gregorian/lunar dates and festivals without inferring holiday schedules. Official source links and records are in `ChinaHolidaySchedule.swift`.
 
-After building, run `"Codex Quota.app/Contents/MacOS/CodexQuota" --vpn-recovery-test` for mocked policy tests and harmless process tests. They do not run a real shortcut or change the VPN.
+The 24 solar terms cover 1900–2100 using published UTC+08:00 civil dates. The offline tables come from the [Hong Kong Observatory](https://www.hko.gov.hk/tc/gts/time/conversion1_text.htm) for 1901–2100, supplemented by the Taipei Astronomical Museum for 1900 (source links in `SolarTermsData.swift`). Day cells prioritize solar terms, while the details show a separate term badge alongside holiday information; ordinary dates can show the next term. Tooltips retain lunar dates, festivals and make-up workday details. Refresh the tables with `python3 scripts/update-solar-terms.py`; the running app needs no network access.
 
-On macOS, run `python3 scripts/test-reconnect-vpn.py` to check legacy/generated identifiers, Chinese/English states, delayed disconnection and timeout handling. All UI operations are mocked; no real VPN is changed.
+Run `"Codex Quota.app/Contents/MacOS/CodexQuota" --calendar-test` to validate the calendar and render previews to `/private/tmp/codex-calendar-previews`.
 
+## Restart AmneziaVPN when offline
+
+On a detected outage, the app quits and reopens the running AmneziaVPN application, which is responsible for reconnecting its VPN. It skips recovery when connectivity is healthy, another system VPN is connected, or its status cannot be read. Attempts are at least 180 seconds apart. If AmneziaVPN is not running or does not quit, the restart is skipped. Results are recorded in `~/Library/Logs/CodexQuota/vpn-recovery.log`.
 
 <details>
 <summary>Optional: install from source</summary>

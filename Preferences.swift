@@ -6,9 +6,8 @@ enum DisplayTheme: String {
 
 var vpnRecoveryConfiguration: VPNRecoveryConfiguration {
     VPNRecoveryConfiguration(
-        enabled: UserDefaults.standard.bool(forKey: "vpnReconnectEnabled"),
-        shortcutName: (UserDefaults.standard.string(forKey: "vpnReconnectShortcutName") ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        enabled: true,
+        shortcutName: "AmneziaVPN"
     )
 }
 

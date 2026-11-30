@@ -265,12 +265,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     var state = QuotaDisplayState(refreshing: true, benefitResetLoading: true)
     var surface: HoverSurface!
     var expanded = false
-    var capsuleOrigin = NSPoint.zero
+    var capsuleFrame = NSRect.zero
     var hoverWork: DispatchWorkItem?
     var transitionTimer: Timer?
     var dragging = false
     var menuOpen = false
     var reasonPopover: NSPopover?
+    let screenRuler = ScreenRulerController()
+    let colorPicker = ColorPickerController()
+    let perpetualCalendar = PerpetualCalendarController()
+    let notepad = NotepadController()
     var resultSucceeded = false
     let smokeTest = CommandLine.arguments.contains("--smoke-test") || CommandLine.arguments.contains("--panel-behavior-test")
 
@@ -293,7 +297,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 96, height: 34), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        capsuleFrame.size = QuotaCapsuleView.fittingSize(for: state)
+        panel = NSPanel(contentRect: capsuleFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Codex Quota"
         panel.isReleasedWhenClosed = false
         panel.isFloatingPanel = true
@@ -307,20 +312,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         panel.delegate = self
         if let screen = NSScreen.main {
             let visible = screen.visibleFrame
-            capsuleOrigin = NSPoint(x: visible.maxX - 116, y: visible.maxY - 74)
+            capsuleFrame.origin = NSPoint(x: visible.maxX - capsuleFrame.width - 20, y: visible.maxY - 74)
         }
-        if !smokeTest, let saved = UserDefaults.standard.array(forKey: "capsuleOrigin") as? [Double], saved.count == 2 {
-            capsuleOrigin = NSPoint(x: saved[0], y: saved[1])
+        if !smokeTest, let saved = UserDefaults.standard.array(forKey: "capsuleOrigin") as? [Double], saved.count == 2,
+           saved.allSatisfy(\.isFinite) {
+            capsuleFrame.origin = NSPoint(x: saved[0], y: saved[1])
+            // Positions saved before adaptive sizing use the previous fixed width.
+            let savedWidth = UserDefaults.standard.object(forKey: "capsuleWidth") as? Double ?? 80
+            if savedWidth.isFinite && savedWidth > 0 { capsuleFrame.size.width = savedWidth }
         }
-        panel.setFrameOrigin(capsuleOrigin)
+        panel.setFrameOrigin(capsuleFrame.origin)
         surface = HoverSurface(frame: panel.contentView!.bounds)
         panel.contentView = surface
+        screenRuler.passthroughFrame = { [weak self] in
+            guard let self, self.panel.isVisible else { return nil }
+            return self.panel.frame
+        }
         surface.onHover = { [weak self] inside in self?.handleHover(inside) }
         surface.onDragStart = { [weak self] in self?.transitionTimer?.invalidate(); self?.transitionTimer = nil; self?.surface.finishImmediateLayout(); self?.dragging = true; self?.hoverWork?.cancel() }
         surface.onDragEnd = { [weak self] in
             guard let self = self else { return }
             self.dragging = false
-            self.capsuleOrigin = NSPoint(x: self.surface.anchorRight && self.expanded ? self.panel.frame.maxX - 96 : self.panel.frame.minX, y: self.panel.frame.maxY - 34)
+            let frame = self.panel.frame
+            let x = self.surface.anchorRight && self.expanded ? frame.maxX - self.capsuleFrame.width : frame.minX
+            self.capsuleFrame.origin = NSPoint(x: x, y: frame.maxY - self.capsuleFrame.height)
             self.savePosition()
             self.handleHover(self.panel.frame.contains(NSEvent.mouseLocation))
         }
@@ -414,6 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             tokenUsageTimer = timer
             RunLoop.main.add(timer, forMode: .common)
             panel.orderFrontRegardless()
+            surface.refreshPerimeterParticles()
             refreshCodeActivity()
             let activityTimer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in self?.refreshCodeActivity() }
             activityTimer.tolerance = 1
@@ -442,11 +458,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         terminationSignal?.resume()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        notepad.finishEditing() ? .terminateNow : .terminateCancel
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !smokeTest { showPanel() }
         return false
     }
     func applicationWillTerminate(_ notification: Notification) {
+        screenRuler.close()
+        colorPicker.close()
+        perpetualCalendar.close()
         vpnNetworkCheck.cancel()
         vpnRecovery.stop()
         codeActivityTimer?.invalidate()
@@ -518,12 +540,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             self.render()
         }
     }
-    func showPanel() { setExpanded(!autoCollapseEnabled); panel.orderFrontRegardless() }
-    func savePosition() { UserDefaults.standard.set([capsuleOrigin.x, capsuleOrigin.y], forKey: "capsuleOrigin") }
+    func showPanel() {
+        setExpanded(!autoCollapseEnabled)
+        panel.orderFrontRegardless()
+        surface.refreshPerimeterParticles()
+    }
+    func savePosition() {
+        UserDefaults.standard.set([capsuleFrame.minX, capsuleFrame.minY], forKey: "capsuleOrigin")
+        UserDefaults.standard.set(Double(capsuleFrame.width), forKey: "capsuleWidth")
+    }
     @objc func togglePanel() {
         reasonPopover?.close()
         hoverWork?.cancel()
-        if panel.isVisible { panel.orderOut(nil); setExpanded(false) } else { showPanel() }
+        if panel.isVisible {
+            panel.orderOut(nil)
+            setExpanded(false)
+            surface.refreshPerimeterParticles()
+        } else { showPanel() }
     }
     @objc func togglePinned() {
         state.pinned.toggle(); UserDefaults.standard.set(state.pinned, forKey: "pinned")
@@ -687,6 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     @objc func changeLanguage(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String, ["zh", "en"].contains(code) else { return }
         UserDefaults.standard.set(code, forKey: "displayLanguage")
+        notepad.updateTitle()
         render()
     }
     @objc func changeTheme(_ sender: NSMenuItem) {
@@ -774,19 +808,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         DispatchQueue.main.asyncAfter(deadline: .now() + (inside ? 0.10 : 0.32), execute: work)
     }
     func targetFrame(expand: Bool) -> NSRect {
-        let size = expand ? NSSize(width: 280, height: surface.card.contentHeight) : NSSize(width: 96, height: 34)
-        let anchorRect = NSRect(origin: capsuleOrigin, size: NSSize(width: 96, height: 34))
-        let area = (NSScreen.screens.first { $0.visibleFrame.intersects(anchorRect) } ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let layout = quotaFrame(origin: capsuleOrigin, expandedSize: size, area: area)
+        let capsuleSize = surface.capsule.frame.size
+        let area = (NSScreen.screens.first { $0.visibleFrame.intersects(capsuleFrame) } ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        if expand { surface.card.fit(to: area.size) }
+        let panelSize = expand ? surface.card.frame.size : capsuleSize
+        let layout = quotaFrame(anchor: capsuleFrame, capsuleSize: capsuleSize, panelSize: panelSize, area: area)
         surface.anchorRight = layout.anchorRight
-        capsuleOrigin = layout.capsuleOrigin
+        capsuleFrame = layout.capsuleFrame
         return layout.frame
     }
     func setExpanded(_ expand: Bool, animated: Bool = false) {
         let changed = expanded != expand
         expanded = expand
+        let previousCapsuleFrame = capsuleFrame
         let target = targetFrame(expand: expand)
-        if !changed && panel.frame == target { return }
+        if !changed && panel.frame == target {
+            if capsuleFrame != previousCapsuleFrame && !smokeTest { savePosition() }
+            return
+        }
         transitionTimer?.invalidate()
         transitionTimer = nil
         surface.prepareImmediateLayout(expand: expand)
@@ -850,7 +889,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         // Incoming quota/forecast data is rendered after it closes.
         guard reasonPopover == nil else { return }
         surface.update(state: state, target: self, refresh: #selector(refresh), pin: #selector(togglePinned), more: #selector(showMenu(_:)), hide: #selector(togglePanel), update: #selector(checkForUpdates))
+        surface.card.onQuit = { [weak self] in self?.quit() }
+        surface.card.onOpenNotepad = { [weak self] in self?.notepad.show() }
         surface.card.onShowReason = { [weak self] sender in self?.showForecastReason(sender) }
+        surface.card.onOpenRuler = { [weak self] in self?.screenRuler.toggle() }
+        surface.card.onOpenColorPicker = { [weak self] in self?.colorPicker.toggle() }
+        surface.card.onOpenCalendar = { [weak self] in self?.perpetualCalendar.toggle() }
         setExpanded(expanded)
     }
 }
@@ -858,6 +902,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"), CommandLine.arguments.count > previewIndex + 1 {
     _ = NSApplication.shared
     try renderQuotaPreviews(to: URL(fileURLWithPath: CommandLine.arguments[previewIndex + 1]))
+} else if CommandLine.arguments.contains("--ruler-test") {
+    _ = NSApplication.shared
+    try runScreenRulerTests()
+} else if CommandLine.arguments.contains("--color-picker-test") {
+    _ = NSApplication.shared
+    try runColorPickerTests()
+} else if CommandLine.arguments.contains("--calendar-test") {
+    _ = NSApplication.shared
+    try runPerpetualCalendarTests()
+} else if CommandLine.arguments.contains("--tools-preview") {
+    previewScreenRulerTools()
 } else if CommandLine.arguments.contains("--panel-behavior-test") {
     _ = NSApplication.shared
     let defaults = UserDefaults.standard
@@ -867,15 +922,17 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
         defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
     }
     let delegate = AppDelegate()
-    delegate.panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 96, height: 34), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    delegate.capsuleFrame.size = QuotaCapsuleView.fittingSize(for: delegate.state)
+    delegate.panel = NSPanel(contentRect: delegate.capsuleFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     delegate.panel.isReleasedWhenClosed = false
+    delegate.panel.level = .floating
     delegate.surface = HoverSurface(frame: delegate.panel.contentView!.bounds)
     delegate.panel.contentView = delegate.surface
     delegate.surface.update(state: delegate.state, target: nil, refresh: nil, pin: nil, more: nil, hide: nil)
     let screen = NSScreen.main!.visibleFrame
     let pointer = NSEvent.mouseLocation
-    delegate.capsuleOrigin = NSPoint(x: pointer.x > screen.midX ? screen.minX + 10 : screen.maxX - 106,
-                                    y: pointer.y > screen.midY ? screen.minY + 34 : screen.maxY - 44)
+    delegate.capsuleFrame.origin = NSPoint(x: pointer.x > screen.midX ? screen.minX + 10 : screen.maxX - delegate.capsuleFrame.width - 10,
+                                          y: pointer.y > screen.midY ? screen.minY + 34 : screen.maxY - 44)
     defer {
         delegate.hoverWork?.cancel(); delegate.transitionTimer?.invalidate()
         delegate.panel.orderOut(nil)
@@ -887,6 +944,7 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     }
     setCollapse(false)
     delegate.showPanel(); precondition(delegate.expanded)
+    checkHiddenPerimeterParticles(in: delegate.surface)
     delegate.handleHover(false); precondition(delegate.expanded)
     delegate.togglePanel(); delegate.togglePanel(); precondition(delegate.expanded)
     checkMenu(.off)
@@ -896,12 +954,103 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     delegate.handleHover(false)
     RunLoop.main.run(until: Date().addingTimeInterval(1))
     precondition(!delegate.expanded)
-    delegate.setExpanded(true)
+    checkVisiblePerimeterParticles(in: delegate.surface)
+    let loadingFrame = delegate.panel.frame
+    let anchorRight = delegate.surface.anchorRight
+    delegate.state.windows = [QuotaWindow(["usedPercent": 0.0, "windowDurationMins": 10080] as [String: Any])!]
+    delegate.surface.update(state: delegate.state, target: nil, refresh: nil, pin: nil, more: nil, hide: nil)
+    delegate.setExpanded(false)
+    let fullFrame = delegate.panel.frame
+    precondition(fullFrame.width > loadingFrame.width && fullFrame.size == delegate.surface.capsule.frame.size)
+    precondition(fullFrame.maxY == loadingFrame.maxY)
+    precondition(anchorRight ? fullFrame.maxX == loadingFrame.maxX : fullFrame.minX == loadingFrame.minX)
+    delegate.setExpanded(true, animated: true)
+    checkHiddenPerimeterParticles(in: delegate.surface)
     delegate.handleHover(false)
     setCollapse(false)
     RunLoop.main.run(until: Date().addingTimeInterval(1))
     precondition(delegate.expanded)
-    print("Passed: menu states, expanded mode, pointer exit, hide/reopen, automatic collapse and disabling a queued collapse.")
+    checkHiddenPerimeterParticles(in: delegate.surface)
+    print("Passed: menu states, expanded mode, pointer exit, hide/reopen, automatic collapse, adaptive capsule width and position.")
+
+    let notesDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: notesDirectory) }
+    let noteURL = notesDirectory.appendingPathComponent("Notepad.txt")
+    let testClipboard = NSPasteboard.withUniqueName()
+    defer { testClipboard.releaseGlobally() }
+    let notepad = NotepadController(fileURL: noteURL, clipboard: testClipboard)
+    notepad.show()
+    guard let noteWindow = notepad.window, let scrollView = noteWindow.contentView as? NSScrollView,
+          let editor = scrollView.documentView as? NSTextView else { fatalError("Notepad must open a single editor") }
+    precondition(noteWindow.isVisible && editor.isEditable && !editor.isRichText && editor.string.isEmpty)
+    let paragraph = String(repeating: "Review the draft. ", count: 10) + "Done."
+    let draft = "  工作记录  \n\n  " + paragraph + "  "
+    editor.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    let autoSaved = try String(contentsOf: noteURL, encoding: .utf8)
+    precondition(autoSaved == draft && !noteWindow.isDocumentEdited)
+
+    let layout = editor.layoutManager!
+    let container = editor.textContainer!
+    func clickNoteLine(at character: Int, count: Int = 2) {
+        let glyph = layout.glyphRange(forCharacterRange: NSRange(location: character, length: 1), actualCharacterRange: nil)
+        let line = layout.lineFragmentRect(forGlyphAt: glyph.location, effectiveRange: nil)
+        let point = editor.convert(NSPoint(x: editor.bounds.maxX - 20, y: editor.textContainerOrigin.y + line.midY), to: nil)
+        let click = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                                       windowNumber: noteWindow.windowNumber, context: nil, eventNumber: 0,
+                                       clickCount: count, pressure: 1)!
+        editor.mouseDown(with: click)
+    }
+    clickNoteLine(at: 2)
+    precondition(editor.selectedRange() == NSRange(location: 2, length: 4), "Double-click must select only the line contents")
+    precondition(testClipboard.string(forType: .string) == "工作记录", "Double-click must copy the line contents")
+    let selectedGlyphs = layout.glyphRange(forCharacterRange: editor.selectedRange(), actualCharacterRange: nil)
+    var highlight = NSRect.null
+    layout.enumerateEnclosingRects(forGlyphRange: selectedGlyphs, withinSelectedGlyphRange: selectedGlyphs, in: container) { rect, _ in
+        highlight = highlight.union(rect)
+    }
+    precondition(!highlight.isNull && highlight.maxX < container.size.width / 2, "The highlight must stop at the text edge")
+    clickNoteLine(at: 2, count: 3)
+    precondition(editor.selectedRange() == NSRange(location: 2, length: 4))
+    clickNoteLine(at: 9)
+    precondition(editor.selectedRange().length == 0, "An empty line must not have a highlight")
+    precondition(testClipboard.string(forType: .string) == "工作记录", "Double-clicking a blank line must preserve the clipboard")
+    let finalCharacter = (draft as NSString).length - 3
+    clickNoteLine(at: finalCharacter)
+    let finalRow = editor.selectedRange()
+    precondition(finalRow.length > 0 && finalRow.location > 10 && NSMaxRange(finalRow) == finalCharacter + 1,
+                 "Double-click on wrapped text must select only the displayed row")
+    let selectAll = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                     timestamp: 0, windowNumber: noteWindow.windowNumber, context: nil,
+                                     characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)!
+    precondition(noteWindow.performKeyEquivalent(with: selectAll) && editor.selectedRange().length == (draft as NSString).length)
+    editor.copy(nil)
+    precondition(testClipboard.string(forType: .string) == "工作记录\n\n" + paragraph,
+                 "Multiline copy must trim every line and preserve the line breaks")
+    editor.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
+    let additionalText = "\n下一步"
+    editor.insertText(additionalText, replacementRange: editor.selectedRange())
+    noteWindow.performClose(nil)
+    precondition(!noteWindow.isVisible)
+    let reopenedNotepad = NotepadController(fileURL: noteURL, clipboard: testClipboard)
+    reopenedNotepad.show()
+    let reopenedEditor = (reopenedNotepad.window?.contentView as? NSScrollView)?.documentView as? NSTextView
+    precondition(reopenedEditor?.string == draft + additionalText)
+    reopenedNotepad.window?.close()
+
+    let previousURL = noteURL.deletingPathExtension().appendingPathExtension("md")
+    let previousText = "# 较新的笔记"
+    try previousText.write(to: previousURL, atomically: true, encoding: .utf8)
+    let previousNotepad = NotepadController(fileURL: noteURL, clipboard: testClipboard)
+    previousNotepad.show()
+    let previousEditor = (previousNotepad.window?.contentView as? NSScrollView)?.documentView as? NSTextView
+    precondition(previousEditor?.string == previousText && previousEditor?.isRichText == false)
+    previousEditor?.insertText(additionalText, replacementRange: NSRange(location: (previousText as NSString).length, length: 0))
+    previousNotepad.window?.performClose(nil)
+    let retainedText = try String(contentsOf: noteURL, encoding: .utf8)
+    let updatedText = try String(contentsOf: previousURL, encoding: .utf8)
+    precondition(retainedText == draft + additionalText && updatedText == previousText + additionalText)
+    print("Passed: plain-text Notepad, selection, clipboard, autosave and reopening existing notes.")
 } else if CommandLine.arguments.contains("--token-usage-test") {
     try runTokenUsageTests()
 } else if CommandLine.arguments.contains("--vpn-recovery-test") {
@@ -937,7 +1086,7 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     precondition(updateDownloadURL(for: "1.2.3")?.absoluteString == "https://github.com/ccpua/codex-quota/releases/download/v1.2.3/Codex-Quota-1.2.3-arm64.dmg")
     precondition(updateDownloadURL(for: "v1.0.6")?.absoluteString == "https://github.com/ccpua/codex-quota/releases/download/v1.0.6/Codex-Quota-1.0.6-arm64.dmg")
     precondition(updateDownloadURL(for: "../bad") == nil)
-    precondition(currentAppVersion == "1.1.0")
+    precondition(currentAppVersion == "1.1.2")
     let planSnapshot = QuotaSnapshot(["rateLimitsByLimitId": ["codex": ["planType": " Plus ", "primary": window(63, 10080)], "other": ["planType": "pro"]], "rateLimits": ["planType": "free"]])
     precondition(planSnapshot.planType == "plus" && planSnapshot.windows.first?.remaining == 37)
     precondition(QuotaSnapshot(["rateLimits": ["planType": "pro"]]).planType == "pro")
@@ -984,14 +1133,22 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     precondition(QuotaDisplayState(windows: both, error: "离线").menuTitle == "Codex 37% ⚠︎")
     precondition(QuotaDisplayState(error: "离线").menuTitle == "Codex —")
     let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
-    let left = quotaFrame(origin: NSPoint(x: 20, y: 830), expandedSize: NSSize(width: 280, height: 216), area: screen)
+    let capsuleSize = NSSize(width: 66, height: 34)
+    let resizedCapsule = NSSize(width: 84, height: 34)
+    let cardSize = NSSize(width: 280, height: 216)
+    let leftAnchor = NSRect(origin: NSPoint(x: 20, y: 830), size: capsuleSize)
+    let left = quotaFrame(anchor: leftAnchor, capsuleSize: resizedCapsule, panelSize: cardSize, area: screen)
     precondition(!left.anchorRight && left.frame.minX == 20 && left.frame.maxY == 864)
-    let right = quotaFrame(origin: NSPoint(x: 1324, y: 830), expandedSize: NSSize(width: 280, height: 216), area: screen)
+    precondition(left.capsuleFrame.minX == leftAnchor.minX && left.capsuleFrame.size == resizedCapsule)
+    let rightAnchor = NSRect(origin: NSPoint(x: screen.maxX - capsuleSize.width - 20, y: 830), size: capsuleSize)
+    let right = quotaFrame(anchor: rightAnchor, capsuleSize: resizedCapsule, panelSize: cardSize, area: screen)
     precondition(right.anchorRight && right.frame.maxX == 1420 && right.frame.maxY == 864)
+    precondition(right.capsuleFrame.maxX == rightAnchor.maxX && right.capsuleFrame.size == resizedCapsule)
     for origin in [NSPoint(x: -500, y: -200), NSPoint(x: 2000, y: 1200), NSPoint(x: 5, y: 1)] {
-        let layout = quotaFrame(origin: origin, expandedSize: NSSize(width: 280, height: 338), area: screen)
+        let anchor = NSRect(origin: origin, size: capsuleSize)
+        let layout = quotaFrame(anchor: anchor, capsuleSize: resizedCapsule, panelSize: NSSize(width: 280, height: 338), area: screen)
         precondition(screen.contains(layout.frame), "Expanded panel must stay on screen")
-        let compact = quotaFrame(origin: layout.capsuleOrigin, expandedSize: NSSize(width: 96, height: 34), area: screen)
+        let compact = quotaFrame(anchor: layout.capsuleFrame, capsuleSize: capsuleSize, panelSize: capsuleSize, area: screen)
         precondition(screen.contains(compact.frame) && compact.frame.maxY == layout.frame.maxY)
     }
     testArguments["displayLanguage"] = "en"

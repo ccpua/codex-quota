@@ -16,6 +16,26 @@
 		<data>
 		Ky+KXVrt8ofk13OqFDmhMaGf8T8=
 		</data>
+		<key>Resources/UtilityCalendar.svg</key>
+		<data>
+		3krpqoedyKESl26Dg/7pkrVT9tQ=
+		</data>
+		<key>Resources/UtilityColorPicker.svg</key>
+		<data>
+		POaITCPqu83e3pjK4yiYEuwrnjw=
+		</data>
+		<key>Resources/UtilityNotepad.svg</key>
+		<data>
+		j8A8gLJTFPJLb4O2Mmg6RPJafZ0=
+		</data>
+		<key>Resources/UtilityQuit.svg</key>
+		<data>
+		bKVv0UPLE+5dh6RaJvnCv08kblI=
+		</data>
+		<key>Resources/UtilityRuler.svg</key>
+		<data>
+		k1f5cr+rOB6uGdTY7Px6Vkts6Z4=
+		</data>
 	</dict>
 	<key>files2</key>
 	<dict>
@@ -38,6 +58,41 @@
 			<key>hash2</key>
 			<data>
 			2iWci9DeYnE8zc+IkQrryoEGRPmMLJErrYFPx56neN8=
+			</data>
+		</dict>
+		<key>Resources/UtilityCalendar.svg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			E8qAECnqRjxxyOicleEqcG5z7+1JXSoDZ2QOYgnTFYY=
+			</data>
+		</dict>
+		<key>Resources/UtilityColorPicker.svg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			2+oo9vUdCo/tH/NJHD2eeu/ZipR6ZWZforblfwxMilw=
+			</data>
+		</dict>
+		<key>Resources/UtilityNotepad.svg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			ctm5S3Yd+LnDpSQ/ADrhTiv3cmuly9gdkMr4XyImJ1A=
+			</data>
+		</dict>
+		<key>Resources/UtilityQuit.svg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			NPzD4iQ5rjoIPDmmMd1kxLQRX4+S5keIMf+BcIdkKI8=
+			</data>
+		</dict>
+		<key>Resources/UtilityRuler.svg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			2Z5guzYiXlkb+OPSrCif1EL+gtkuEI2sXKh3qkM0qAU=
 			</data>
 		</dict>
 	</dict>
