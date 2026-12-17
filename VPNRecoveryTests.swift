@@ -75,7 +75,7 @@ func runVPNRecoveryTests() throws {
     recovery.quotaFailed(mayBeNetworkFailure: true)
     recovery.quotaFailed(mayBeNetworkFailure: true)
     try expect(requestedChecks == 2 && shortcut.names.isEmpty, "Quota failures must request fresh checks without directly reconnecting")
-    recovery.networkCheckCompleted(reachable: true)
+    recovery.networkCheckCompleted(reachable: true, target: .codex)
     try expect(recovery.lastMessage?.contains("AmneziaVPN restart skipped") == true, "A healthy check after quota failure must explain why recovery was skipped")
     time += 200
     recovery.quotaFailed(mayBeNetworkFailure: true)
@@ -179,6 +179,10 @@ func runVPNRecoveryTests() throws {
     guardedRecovery.networkCheckCompleted(reachable: true)
     systemChecker.finish(.clear)
     try expect(guardedShortcut.names.count == 2, "Connectivity returning while the VPN check is pending must cancel the attempt")
+    guardedRecovery.networkCheckCompleted(reachable: false, target: .codex)
+    guardedRecovery.networkRouteChanged()
+    systemChecker.finish(.clear)
+    try expect(guardedShortcut.names.count == 2, "An outage on the previous route must not trigger a restart after the route changes")
     guardedRecovery.networkCheckCompleted(reachable: false)
     guardedSettings.enabled = false
     systemChecker.finish(.clear)
@@ -190,16 +194,17 @@ func runVPNRecoveryTests() throws {
     try expect(guardedShortcut.names.count == 2, "Stopping during a VPN check must cancel the attempt")
 
     var display = QuotaDisplayState()
-    display.networkUnavailable = true
+    display.internetReachable = false
     display.error = nil // A successful quota RPC must not clear the independent warning.
     try expect(display.warning != nil, "A quota success must not clear an offline warning")
-    display.networkUnavailable = false
+    display.internetReachable = true
     try expect(display.warning == nil, "Connectivity recovery must clear the independent warning")
     display.error = "quota timed out"
-    display.quotaNetworkReachable = true
-    try expect(display.warning != display.error, "A quota warning must explain when connectivity passed and VPN recovery was skipped")
-    display.networkUnavailable = true
-    try expect(display.warning?.contains("VPN") == false, "A confirmed outage must take precedence over an earlier passing service check")
+    try expect(display.warning == display.error, "A passing internet probe must preserve unrelated quota errors")
+    display.quotaMayHaveNetworkFailure = true
+    try expect(display.warning != display.error, "A quota warning must explain when general internet connectivity passed")
+    display.internetReachable = false
+    try expect(display.networkUnavailable && !display.hasQuotaNetworkWarning, "A failed internet probe must take precedence over a quota warning")
 
     let roots = FileManager.default.temporaryDirectory.appendingPathComponent("vpn-export-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: roots) }
@@ -218,44 +223,49 @@ func runVPNRecoveryTests() throws {
         (.internet, ["primary.test": 0, "secondary.test": 0], false),
         (.internet, ["primary.test": 0, "secondary.test": 204], true),
         (.internet, ["primary.test": 403, "secondary.test": 0], true),
+        (.internet, ["primary.test": 0, "secondary.test": 500], true),
+        (.internet, ["primary.test": 401, "secondary.test": 500], true),
         (.codex, ["primary.test": 0, "secondary.test": 204], false),
         (.codex, ["primary.test": 403, "secondary.test": 0], false),
         (.codex, ["primary.test": 401, "secondary.test": 500], true)
     ]
-    try expect(VPNNetworkCheck.Target.codex.endpoints.compactMap(\.host) == ["chatgpt.com", "auth.openai.com"], "Quota failures must probe the actual quota and authentication routes")
+    try expect(VPNNetworkCheck.Target.internet.endpoints.compactMap(\.host) == ["www.gstatic.com", "cp.cloudflare.com"], "General internet probes must use Google and Cloudflare")
+    try expect(VPNNetworkCheck.Target.codex.endpoints.compactMap(\.host) == ["chatgpt.com", "auth.openai.com"], "Codex probes must check the quota and login routes")
     for (target, statuses, expected) in probeCases {
         MockVPNURLProtocol.lock.lock()
         MockVPNURLProtocol.responses = statuses
         MockVPNURLProtocol.lock.unlock()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockVPNURLProtocol.self]
-        let checker = VPNNetworkCheck(configuration: configuration, endpoints: [URL(string: "https://primary.test")!, URL(string: "https://secondary.test")!])
+        let checker = VPNNetworkCheck(target: target, configuration: configuration, endpoints: [URL(string: "https://primary.test")!, URL(string: "https://secondary.test")!])
         var result: Bool?
         var completions = 0
         let checkedShortcut = MockVPNShortcut()
         let checkedRecovery = VPNRecovery(shortcut: checkedShortcut, systemVPN: MockSystemVPNChecker(), logger: { _ in }, configuration: { settings })
+        if target == .codex {
+            checkedRecovery.networkCheckCompleted(reachable: true)
+        }
         checkedRecovery.onNetworkCheckRequested = {
-            checker.check(target: target) { reachable in
+            checker.check { reachable in
                 result = reachable
                 completions += 1
                 checkedRecovery.networkCheckCompleted(reachable: reachable, target: target)
             }
         }
         checkedRecovery.quotaFailed(mayBeNetworkFailure: true)
-        checker.check(target: target) { _ in completions += 100 }
+        checker.check { _ in completions += 100 }
         let deadline = Date().addingTimeInterval(3)
         while result == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         try expect(result == expected && completions == 1, "The checker must merge probes, avoid overlap, and finish once")
         try expect(checkedShortcut.names.count == (expected ? 0 : 1), "Only failed connectivity probes may trigger recovery; HTTP errors prove a route is reachable")
-        checker.check(target: target) { _ in completions += 100 }
+        checker.check { _ in completions += 100 }
         checker.cancel()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         try expect(completions == 1, "Canceled health checks must not deliver stale results")
     }
 
-    // Switching from general checks to service checks must discard earlier
-    // passing callbacks, rather than letting an unrelated site hide an outage.
+    // A route change cancels the previous probe before starting another one.
     MockVPNURLProtocol.lock.lock()
     MockVPNURLProtocol.responses = ["primary.test": 204, "secondary.test": 0]
     MockVPNURLProtocol.lock.unlock()
@@ -265,10 +275,11 @@ func runVPNRecoveryTests() throws {
     var switchedResult: Bool?
     var staleResults = 0
     switchingChecker.check { _ in staleResults += 1 }
-    switchingChecker.check(target: .codex) { switchedResult = $0 }
+    switchingChecker.cancel()
+    switchingChecker.check { switchedResult = $0 }
     let switchDeadline = Date().addingTimeInterval(3)
     while switchedResult == nil && Date() < switchDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-    try expect(switchedResult == false && staleResults == 0, "Changing probe targets must cancel general checks and report the failing service route")
+    try expect(switchedResult == true && staleResults == 0, "A fresh probe must report the current route and discard callbacks from the previous route")
 
     // Exercise real process handling with harmless system commands, never Shortcuts.
     func run(_ runner: VPNShortcutRunner, name: String = "reconnect VPN") throws -> Result<Void, Error> {

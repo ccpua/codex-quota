@@ -12,6 +12,14 @@
 		<data>
 		VOCM5AVbzoiXFm0m/Ij4vMcfnp0=
 		</data>
+		<key>Resources/Notepad/Marked-LICENSE.txt</key>
+		<data>
+		uUImk6Qqckz8it4M+HfJDDwMqJo=
+		</data>
+		<key>Resources/Notepad/marked.js</key>
+		<data>
+		WGrEWg8iL4ZCJ2YMyS5lC8oEL6E=
+		</data>
 		<key>Resources/OCTICONS-LICENSE.txt</key>
 		<data>
 		Ky+KXVrt8ofk13OqFDmhMaGf8T8=
@@ -27,6 +35,10 @@
 		<key>Resources/UtilityNotepad.svg</key>
 		<data>
 		j8A8gLJTFPJLb4O2Mmg6RPJafZ0=
+		</data>
+		<key>Resources/UtilityPassword.svg</key>
+		<data>
+		svTVeI6IDaz/c5g2oQ37hFgSGD4=
 		</data>
 		<key>Resources/UtilityQuit.svg</key>
 		<data>
@@ -51,6 +63,20 @@
 			<key>hash2</key>
 			<data>
 			dCGCAJC1CsedfCv3yVGkM9cJioqcR0gJIHvdRfYtnUY=
+			</data>
+		</dict>
+		<key>Resources/Notepad/Marked-LICENSE.txt</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			jjo/gvWaYJWPVsoI9EVkfDKkcz3HymwsRvbriYRxq5w=
+			</data>
+		</dict>
+		<key>Resources/Notepad/marked.js</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			aD+lvHZ0QUEehsvWSL6Q0DyWcL+8hZofG6zjZzHebjI=
 			</data>
 		</dict>
 		<key>Resources/OCTICONS-LICENSE.txt</key>
@@ -79,6 +105,13 @@
 			<key>hash2</key>
 			<data>
 			ctm5S3Yd+LnDpSQ/ADrhTiv3cmuly9gdkMr4XyImJ1A=
+			</data>
+		</dict>
+		<key>Resources/UtilityPassword.svg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			geJC+L+ZaXSf11hTaJV2ATiP0PKPtCGtKRoWG559IDA=
 			</data>
 		</dict>
 		<key>Resources/UtilityQuit.svg</key>

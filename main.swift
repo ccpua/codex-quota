@@ -1,4 +1,6 @@
 import AppKit
+import Network
+import WebKit
 
 private let benefitResetEndpoint = URL(string: "https://assets-dev-1412625299.cos.ap-guangzhou.myqcloud.com/codex-quota/config/codex_reset")!
 
@@ -248,8 +250,10 @@ final class BenefitResetClient {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     let client = QuotaClient()
     let vpnRecovery = VPNRecovery(configuration: { vpnRecoveryConfiguration })
-    let vpnNetworkCheck = VPNNetworkCheck()
-    var quotaMayHaveNetworkFailure = false
+    private let networkCheck = VPNNetworkCheck()
+    private let codexNetworkCheck = VPNNetworkCheck(target: .codex)
+    private let networkPathMonitor = NWPathMonitor()
+    private var networkCheckTimer: Timer?
     let benefitClient = BenefitResetClient()
     let updateClient = UpdateClient()
     let codeActivityClient = CodeActivityClient()
@@ -264,6 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     var terminationSignal: DispatchSourceSignal?
     var state = QuotaDisplayState(refreshing: true, benefitResetLoading: true)
     var surface: HoverSurface!
+    private(set) var floatingEffect = FloatingEffect.selected()
     var expanded = false
     var capsuleFrame = NSRect.zero
     var hoverWork: DispatchWorkItem?
@@ -275,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let colorPicker = ColorPickerController()
     let perpetualCalendar = PerpetualCalendarController()
     let notepad = NotepadController()
+    let passwordTool = PasswordToolController()
     var resultSucceeded = false
     let smokeTest = CommandLine.arguments.contains("--smoke-test") || CommandLine.arguments.contains("--panel-behavior-test")
 
@@ -297,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        capsuleFrame.size = QuotaCapsuleView.fittingSize(for: state)
+        capsuleFrame.size = QuotaCapsuleView.fittingSize(effect: floatingEffect)
         panel = NSPanel(contentRect: capsuleFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Codex Quota"
         panel.isReleasedWhenClosed = false
@@ -308,18 +314,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         panel.isMovableByWindowBackground = false
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.delegate = self
         if let screen = NSScreen.main {
             let visible = screen.visibleFrame
-            capsuleFrame.origin = NSPoint(x: visible.maxX - capsuleFrame.width - 20, y: visible.maxY - 74)
+            capsuleFrame.origin = NSPoint(x: visible.maxX - capsuleFrame.width - 20, y: visible.maxY - 36 - capsuleFrame.height)
         }
         if !smokeTest, let saved = UserDefaults.standard.array(forKey: "capsuleOrigin") as? [Double], saved.count == 2,
            saved.allSatisfy(\.isFinite) {
             capsuleFrame.origin = NSPoint(x: saved[0], y: saved[1])
-            // Positions saved before adaptive sizing use the previous fixed width.
+            // Use the old capsule dimensions for positions saved before both axes could resize.
             let savedWidth = UserDefaults.standard.object(forKey: "capsuleWidth") as? Double ?? 80
+            let savedHeight = UserDefaults.standard.object(forKey: "capsuleHeight") as? Double ?? 38
             if savedWidth.isFinite && savedWidth > 0 { capsuleFrame.size.width = savedWidth }
+            if savedHeight.isFinite && savedHeight > 0 { capsuleFrame.size.height = savedHeight }
         }
         panel.setFrameOrigin(capsuleFrame.origin)
         surface = HoverSurface(frame: panel.contentView!.bounds)
@@ -337,6 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             let x = self.surface.anchorRight && self.expanded ? frame.maxX - self.capsuleFrame.width : frame.minX
             self.capsuleFrame.origin = NSPoint(x: x, y: frame.maxY - self.capsuleFrame.height)
             self.savePosition()
+            self.render()
             self.handleHover(self.panel.frame.contains(NSEvent.mouseLocation))
         }
         vpnRecovery.onReconnect = { [weak self] in
@@ -345,26 +354,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         vpnRecovery.onNetworkCheckRequested = { [weak self] in self?.refreshNetworkHealth() }
         client.onResult = { [weak self] result in
             guard let self = self else { return }
+            let hadQuotaNetworkFailure = self.state.quotaMayHaveNetworkFailure
             self.state.refreshing = false
             switch result {
             case .success(let snapshot):
-                let wasNetworkFailure = self.quotaMayHaveNetworkFailure
-                self.quotaMayHaveNetworkFailure = false
-                self.state.quotaNetworkReachable = false
-                if wasNetworkFailure { self.refreshNetworkHealth() }
+                self.state.quotaMayHaveNetworkFailure = false
                 self.state.windows = snapshot.windows
                 self.state.planType = snapshot.planType
                 self.state.lastUpdated = Date()
                 self.state.error = snapshot.windows.isEmpty ? "当前账号未返回可用额度数据。" : nil
                 self.resultSucceeded = !snapshot.windows.isEmpty
             case .failure(let error):
-                self.quotaMayHaveNetworkFailure = (error as? QuotaClient.Failure)?.mayBeNetworkFailure == true
-                self.state.quotaNetworkReachable = false
+                self.state.quotaMayHaveNetworkFailure = (error as? QuotaClient.Failure)?.mayBeNetworkFailure == true
                 self.state.error = error.localizedDescription
                 self.state.planType = nil
                 if !self.smokeTest {
-                    self.vpnRecovery.quotaFailed(mayBeNetworkFailure: self.quotaMayHaveNetworkFailure)
+                    self.vpnRecovery.quotaFailed(mayBeNetworkFailure: self.state.quotaMayHaveNetworkFailure)
                 }
+            }
+            if hadQuotaNetworkFailure && !self.state.quotaMayHaveNetworkFailure && !self.smokeTest {
+                self.codexNetworkCheck.cancel()
+                if self.state.internetReachable == true {
+                    self.vpnRecovery.networkCheckCompleted(reachable: true)
+                }
+                self.refreshNetworkHealth()
             }
             self.render()
             if self.smokeTest {
@@ -423,13 +436,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         }
         render()
         if !smokeTest {
+            monitorNetwork()
             refreshTokenUsage()
             let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.refreshTokenUsage() }
             timer.tolerance = 0.5
             tokenUsageTimer = timer
             RunLoop.main.add(timer, forMode: .common)
             panel.orderFrontRegardless()
-            surface.refreshPerimeterParticles()
+            surface.refreshFloatingEffects()
             refreshCodeActivity()
             let activityTimer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in self?.refreshCodeActivity() }
             activityTimer.tolerance = 1
@@ -437,7 +451,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             RunLoop.main.add(activityTimer, forMode: .common)
         }
         client.refresh()
-        if !smokeTest { refreshNetworkHealth() }
         benefitClient.refresh()
         let predictionTimer = Timer(timeInterval: 600, repeats: true) { [weak self] _ in
             self?.benefitClient.refresh()
@@ -469,7 +482,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         screenRuler.close()
         colorPicker.close()
         perpetualCalendar.close()
-        vpnNetworkCheck.cancel()
+        passwordTool.close()
+        networkPathMonitor.cancel()
+        networkCheckTimer?.invalidate()
+        networkCheck.cancel()
+        codexNetworkCheck.cancel()
         vpnRecovery.stop()
         codeActivityTimer?.invalidate()
         tokenUsageTimer?.invalidate()
@@ -518,36 +535,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         guard !state.refreshing else { return }
         state.refreshing = true; render(); client.refresh()
     }
-    func refreshNetworkHealth() {
-        guard vpnRecoveryConfiguration.canRun else {
-            vpnNetworkCheck.cancel()
-            let hadNetworkWarning = state.networkUnavailable || state.quotaNetworkReachable
-            state.quotaNetworkReachable = false
-            state.networkUnavailable = false
-            if hadNetworkWarning { render() }
-            return
-        }
-        let target: VPNNetworkCheck.Target = quotaMayHaveNetworkFailure ? .codex : .internet
-        vpnNetworkCheck.check(target: target) { [weak self] reachable in
-            guard let self, vpnRecoveryConfiguration.canRun else { return }
-            guard target == (self.quotaMayHaveNetworkFailure ? .codex : .internet) else {
-                self.refreshNetworkHealth()
-                return
-            }
-            self.state.networkUnavailable = !reachable
-            self.state.quotaNetworkReachable = target == .codex && reachable
-            self.vpnRecovery.networkCheckCompleted(reachable: reachable, target: target)
+    private func monitorNetwork() {
+        networkPathMonitor.pathUpdateHandler = { [weak self] _ in
+            guard let self else { return }
+            // Discard probes started on the old route, then test the new route.
+            self.networkCheck.cancel()
+            self.codexNetworkCheck.cancel()
+            self.vpnRecovery.networkRouteChanged()
             self.render()
+            self.refreshNetworkHealth()
+        }
+        networkPathMonitor.start(queue: .main)
+        // Internet access can fail while a Wi-Fi or Ethernet route remains active.
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.refreshNetworkHealth() }
+        timer.tolerance = 3
+        networkCheckTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    private func refreshNetworkHealth() {
+        networkCheck.check { [weak self] reachable in
+            guard let self else { return }
+            let changed = self.state.internetReachable != reachable
+            self.state.internetReachable = reachable
+            if reachable && self.state.quotaMayHaveNetworkFailure {
+                self.codexNetworkCheck.check { [weak self] codexReachable in
+                    guard let self, self.state.internetReachable == true, self.state.quotaMayHaveNetworkFailure else { return }
+                    self.vpnRecovery.networkCheckCompleted(reachable: codexReachable, target: .codex)
+                }
+            } else {
+                self.codexNetworkCheck.cancel()
+                self.vpnRecovery.networkCheckCompleted(reachable: reachable)
+            }
+            if changed { self.render() }
         }
     }
     func showPanel() {
         setExpanded(!autoCollapseEnabled)
         panel.orderFrontRegardless()
-        surface.refreshPerimeterParticles()
+        surface.refreshFloatingEffects()
     }
     func savePosition() {
         UserDefaults.standard.set([capsuleFrame.minX, capsuleFrame.minY], forKey: "capsuleOrigin")
         UserDefaults.standard.set(Double(capsuleFrame.width), forKey: "capsuleWidth")
+        UserDefaults.standard.set(Double(capsuleFrame.height), forKey: "capsuleHeight")
     }
     @objc func togglePanel() {
         reasonPopover?.close()
@@ -555,8 +585,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         if panel.isVisible {
             panel.orderOut(nil)
             setExpanded(false)
-            surface.refreshPerimeterParticles()
+            surface.refreshFloatingEffects()
         } else { showPanel() }
+    }
+    @objc func changeFloatingEffect(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let effect = FloatingEffect(rawValue: raw),
+              effect != floatingEffect else { return }
+        floatingEffect = effect
+        if !smokeTest { UserDefaults.standard.set(raw, forKey: FloatingEffect.preferenceKey) }
+        hoverWork?.cancel()
+        surface.setFloatingEffect(effect)
+        setExpanded(panel.isVisible && autoCollapseEnabled ? false : expanded)
+        surface.refreshFloatingEffects()
     }
     @objc func togglePinned() {
         state.pinned.toggle(); UserDefaults.standard.set(state.pinned, forKey: "pinned")
@@ -764,6 +804,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             if action == #selector(refresh) { item.isEnabled = !state.refreshing }
             menu.addItem(item)
         }
+        let effects = NSMenu()
+        for effect in FloatingEffect.allCases {
+            let item = NSMenuItem(title: effect.title, action: #selector(changeFloatingEffect(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = effect.rawValue
+            item.state = effect == floatingEffect ? .on : .off
+            effects.addItem(item)
+            if effect == .classic { effects.addItem(.separator()) }
+        }
+        let effectMenu = NSMenuItem(title: tr("悬浮窗效果", "Floating Window Effect"), action: nil, keyEquivalent: "")
+        effectMenu.submenu = effects
+        menu.addItem(effectMenu)
         menu.autoenablesItems = false
         menu.addItem(.separator())
         let versionItem = NSMenuItem(title: tr("当前版本", "Current version") + " · " + appVersionLabel(currentAppVersion), action: nil, keyEquivalent: "")
@@ -829,6 +881,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         transitionTimer?.invalidate()
         transitionTimer = nil
         surface.prepareImmediateLayout(expand: expand)
+        panel.hasShadow = expand
         let start = panel.frame
         let cardAlpha = surface.card.alphaValue
         let capsuleAlpha = surface.capsule.alphaValue
@@ -860,6 +913,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             let fade = min(1, t * (expand ? 3 : 2.5))
             self.surface.card.alphaValue = cardAlpha + ((expand ? 1 : 0) - cardAlpha) * fade
             self.surface.capsule.alphaValue = capsuleAlpha + ((expand ? 0 : 1) - capsuleAlpha) * min(1, t * 4)
+            self.surface.needsDisplay = true
             for (index, view) in self.surface.card.subviews.enumerated() {
                 let delay = min(0.28, Double(view.frame.minY / self.surface.card.contentHeight) * 0.28)
                 let local = max(0, min(1, (t - delay) / (1 - delay)))
@@ -882,19 +936,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let benefit = state.benefitReset.map { "\n" + tr("下次福利重置预测", "Next bonus reset (est.)") + ": \(benefitResetDateLabel($0)) (\(benefitResetStatus($0)))" } ?? ""
         let confidence = state.benefitResetConfidence.map { "\n" + tr("置信度", "Confidence") + ": " + benefitConfidenceLabel($0) } ?? ""
         let update = state.availableVersion.map { "\n" + tr("新版本", "Update available") + ": " + appVersionLabel($0) } ?? ""
-        let warning = state.warning.map { usesEnglish && !state.networkUnavailable ? "\nQuota unavailable. Please refresh." : "\n\($0)" } ?? ""
+        let warning = state.warning.map { usesEnglish && !state.networkUnavailable && !state.hasQuotaNetworkWarning ? "\nQuota unavailable. Please refresh." : "\n\($0)" } ?? ""
         statusItem.button?.toolTip = details + benefit + confidence + update + warning + "\n" + state.freshness + "\n" + displayTimeZone.identifier + "\n" + tr("左键：显示/隐藏小窗；右键：菜单", "Left click: show/hide panel; right click: menu")
         statusItem.button?.setAccessibilityLabel("Codex Quota: " + (details.isEmpty ? tr("暂无数据", "No data") : details))
         // Keep the anchor view alive while the user is reading the popover.
         // Incoming quota/forecast data is rendered after it closes.
         guard reasonPopover == nil else { return }
-        surface.update(state: state, target: self, refresh: #selector(refresh), pin: #selector(togglePinned), more: #selector(showMenu(_:)), hide: #selector(togglePanel), update: #selector(checkForUpdates))
+        surface.update(state: state, target: self, refresh: #selector(refresh), pin: #selector(togglePinned),
+                       more: #selector(showMenu(_:)), hide: #selector(togglePanel),
+                       update: #selector(checkForUpdates), effect: floatingEffect)
         surface.card.onQuit = { [weak self] in self?.quit() }
         surface.card.onOpenNotepad = { [weak self] in self?.notepad.show() }
         surface.card.onShowReason = { [weak self] sender in self?.showForecastReason(sender) }
         surface.card.onOpenRuler = { [weak self] in self?.screenRuler.toggle() }
         surface.card.onOpenColorPicker = { [weak self] in self?.colorPicker.toggle() }
         surface.card.onOpenCalendar = { [weak self] in self?.perpetualCalendar.toggle() }
+        surface.card.onOpenPassword = { [weak self] in self?.passwordTool.show() }
         setExpanded(expanded)
     }
 }
@@ -911,18 +968,35 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
 } else if CommandLine.arguments.contains("--calendar-test") {
     _ = NSApplication.shared
     try runPerpetualCalendarTests()
+} else if CommandLine.arguments.contains("--password-test") {
+    _ = NSApplication.shared
+    try runPasswordTests()
+} else if CommandLine.arguments.contains("--password-preview") {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let tool = PasswordToolController()
+    tool.show()
+    withExtendedLifetime(tool) { app.run() }
 } else if CommandLine.arguments.contains("--tools-preview") {
     previewScreenRulerTools()
 } else if CommandLine.arguments.contains("--panel-behavior-test") {
     _ = NSApplication.shared
     let defaults = UserDefaults.standard
     let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    var panelTestArguments = original
+    panelTestArguments[FloatingEffect.preferenceKey] = "electric"
+    defaults.setVolatileDomain(panelTestArguments, forName: UserDefaults.argumentDomain)
+    precondition(FloatingEffect.selected() == .classic, "A removed effect must fall back to the classic ring")
+    panelTestArguments[FloatingEffect.preferenceKey] = FloatingEffect.classic.rawValue
+    defaults.setVolatileDomain(panelTestArguments, forName: UserDefaults.argumentDomain)
     func setCollapse(_ enabled: Bool) {
-        var arguments = original; arguments["autoCollapseEnabled"] = enabled
+        var arguments = panelTestArguments; arguments["autoCollapseEnabled"] = enabled
         defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
     }
     let delegate = AppDelegate()
-    delegate.capsuleFrame.size = QuotaCapsuleView.fittingSize(for: delegate.state)
+    delegate.state.internetReachable = true
+    delegate.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    delegate.capsuleFrame.size = QuotaCapsuleView.fittingSize()
     delegate.panel = NSPanel(contentRect: delegate.capsuleFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     delegate.panel.isReleasedWhenClosed = false
     delegate.panel.level = .floating
@@ -936,6 +1010,7 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     defer {
         delegate.hoverWork?.cancel(); delegate.transitionTimer?.invalidate()
         delegate.panel.orderOut(nil)
+        NSStatusBar.system.removeStatusItem(delegate.statusItem)
         defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain)
     }
     func checkMenu(_ expected: NSControl.StateValue) {
@@ -944,7 +1019,7 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     }
     setCollapse(false)
     delegate.showPanel(); precondition(delegate.expanded)
-    checkHiddenPerimeterParticles(in: delegate.surface)
+    checkHiddenFloatingEffect(in: delegate.surface)
     delegate.handleHover(false); precondition(delegate.expanded)
     delegate.togglePanel(); delegate.togglePanel(); precondition(delegate.expanded)
     checkMenu(.off)
@@ -954,34 +1029,253 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     delegate.handleHover(false)
     RunLoop.main.run(until: Date().addingTimeInterval(1))
     precondition(!delegate.expanded)
-    checkVisiblePerimeterParticles(in: delegate.surface)
+    checkVisibleFloatingEffect(in: delegate.surface)
+
+    func showHealth(reachable: Bool, quotaError: String? = nil) {
+        delegate.state.internetReachable = reachable
+        delegate.state.error = quotaError
+        delegate.state.quotaMayHaveNetworkFailure = quotaError != nil
+        delegate.render()
+        let warns = delegate.statusItem.button!.title.contains("⚠︎")
+        precondition(warns == (!reachable || quotaError != nil), "The menu bar must display the current warning")
+    }
+
+    showHealth(reachable: false)
+    checkPausedFloatingEffect(in: delegate.surface)
+
+    func showRemaining(_ value: Int) {
+        delegate.state.windows = [QuotaWindow(["usedPercent": Double(100 - value), "windowDurationMins": 10080] as [String: Any])!]
+        delegate.render()
+        delegate.surface.layoutSubtreeIfNeeded()
+    }
+
     let loadingFrame = delegate.panel.frame
-    let anchorRight = delegate.surface.anchorRight
-    delegate.state.windows = [QuotaWindow(["usedPercent": 0.0, "windowDurationMins": 10080] as [String: Any])!]
-    delegate.surface.update(state: delegate.state, target: nil, refresh: nil, pin: nil, more: nil, hide: nil)
-    delegate.setExpanded(false)
-    let fullFrame = delegate.panel.frame
-    precondition(fullFrame.width > loadingFrame.width && fullFrame.size == delegate.surface.capsule.frame.size)
-    precondition(fullFrame.maxY == loadingFrame.maxY)
-    precondition(anchorRight ? fullFrame.maxX == loadingFrame.maxX : fullFrame.minX == loadingFrame.minX)
+    for value in [0, 9, 19, 99, 100] {
+        showRemaining(value)
+        precondition(delegate.panel.frame == loadingFrame && delegate.surface.capsule.frame.size == loadingFrame.size,
+                     "The classic window must use its full-quota size at \(value)")
+    }
+    checkPausedFloatingEffect(in: delegate.surface)
+    showHealth(reachable: true, quotaError: "Quota request timed out")
+    checkPausedFloatingEffect(in: delegate.surface)
+    delegate.state.refreshing = true
+    delegate.render()
+    checkPausedFloatingEffect(in: delegate.surface)
+    delegate.state.refreshing = false
+    showHealth(reachable: true)
+    checkVisibleFloatingEffect(in: delegate.surface)
     delegate.setExpanded(true, animated: true)
-    checkHiddenPerimeterParticles(in: delegate.surface)
+    checkHiddenFloatingEffect(in: delegate.surface)
     delegate.handleHover(false)
     setCollapse(false)
     RunLoop.main.run(until: Date().addingTimeInterval(1))
     precondition(delegate.expanded)
-    checkHiddenPerimeterParticles(in: delegate.surface)
-    print("Passed: menu states, expanded mode, pointer exit, hide/reopen, automatic collapse, adaptive capsule width and position.")
+    checkHiddenFloatingEffect(in: delegate.surface)
+    print("Passed: menu states, expanded mode, pointer exit, hide/reopen, automatic collapse, fixed ball sizing, and offline pause and resume.")
+
+    setCollapse(true)
+    func effectItems() -> [NSMenuItem] {
+        let options = delegate.makeMenu().items.compactMap(\.submenu).flatMap(\.items)
+        return options.filter { $0.action == #selector(AppDelegate.changeFloatingEffect(_:)) }
+    }
+    func captureEffect(_ renderer: FloatingEffectRenderer) -> NSBitmapImageRep {
+        let bounds = renderer.bounds
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width) * 2,
+                                   pixelsHigh: Int(bounds.height) * 2, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                   bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = bounds.size
+        renderer.cacheDisplay(in: bounds, to: rep)
+        return rep
+    }
+    func checkReadout(_ rep: NSBitmapImageRep, ink: (CGFloat, CGFloat, CGFloat), offset: CGFloat) {
+        let width = rep.pixelsWide, height = rep.pixelsHigh
+        var minX = width, maxX = -1, minY = height, maxY = -1
+        for y in Int(CGFloat(height) * 0.32)..<Int(CGFloat(height) * 0.68) {
+            for x in Int(CGFloat(width) * 0.28)..<Int(CGFloat(width) * 0.72) {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.95,
+                      abs(color.redComponent - ink.0) < 0.028, abs(color.greenComponent - ink.1) < 0.028,
+                      abs(color.blueComponent - ink.2) < 0.028 else { continue }
+                minX = min(minX, x); maxX = max(maxX, x)
+                minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        precondition(maxX > minX && maxY > minY, "The number must be visible")
+        precondition(abs(minX + maxX - width + 1) <= 4 && abs(CGFloat(minY + maxY - height + 1) + offset * 4) <= 5,
+                     "The rendered number must be horizontally centered and shifted upward")
+    }
+    let expectedEffects = ["classic", "storm", "reactor", "aurora", "pixel",
+                           "blackHole", "prism", "warpGate", "jellyfish", "foxfire"]
+    let readoutColors: [FloatingEffect: (CGFloat, CGFloat, CGFloat)] = [
+        .classic: (1, 246 / 255, 226 / 255), .storm: (237 / 255, 250 / 255, 1), .reactor: (1, 243 / 255, 218 / 255),
+        .aurora: (226 / 255, 1, 243 / 255), .pixel: (233 / 255, 1, 217 / 255),
+        .blackHole: (1, 244 / 255, 232 / 255), .prism: (246 / 255, 245 / 255, 1),
+        .warpGate: (232 / 255, 1, 1), .jellyfish: (1, 237 / 255, 1), .foxfire: (1, 245 / 255, 217 / 255)
+    ]
+    precondition(effectItems().compactMap { $0.representedObject as? String } == expectedEffects)
+    var fingerprints = Set<Data>()
+    delegate.setExpanded(false)
+    for effect in FloatingEffect.allCases {
+        let item = effectItems().first { $0.representedObject as? String == effect.rawValue }!
+        delegate.changeFloatingEffect(item)
+        delegate.surface.layoutSubtreeIfNeeded()
+        precondition(delegate.surface.capsule.effect == effect && !delegate.expanded)
+        let checked = effectItems().filter { $0.state == .on }.compactMap { $0.representedObject as? String }
+        precondition(checked == [effect.rawValue])
+        let renderer = delegate.surface.capsule.effectRenderer
+        precondition(renderer.currentFrame?.visible == true && renderer.currentFrame?.label == "100")
+
+        showHealth(reachable: true, quotaError: "Quota request timed out")
+        let paused = renderer.elapsed
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        precondition(renderer.currentFrame?.animates == false && renderer.elapsed == paused)
+        showHealth(reachable: false)
+        precondition(renderer.currentFrame?.animates == false && renderer.elapsed == paused)
+        showHealth(reachable: true, quotaError: "Quota request timed out")
+        precondition(renderer.currentFrame?.animates == false && renderer.elapsed == paused,
+                     "A passing internet probe must not resume animation while the quota warning is displayed")
+        let ink = readoutColors[effect]!
+        let fullFrame = delegate.panel.frame
+        for value in [0, 9, 19, 99, 100] {
+            showRemaining(value)
+            precondition(delegate.panel.frame == fullFrame && renderer.frame.size == fullFrame.size
+                         && delegate.surface.capsule.effectRenderer === renderer && renderer.currentFrame?.label == String(value),
+                         "The \(effect.rawValue) window must keep its full-quota frame at \(value)")
+            let rep = captureEffect(renderer)
+            checkReadout(rep, ink: ink, offset: renderer.numberOffset)
+            let capsule = delegate.surface.capsule!
+            precondition(capsule.displayedPeriodLabel == "week" && capsule.bounds.contains(capsule.periodLabelFrame))
+            precondition(abs(capsule.periodLabelFrame.maxY - renderer.numberBottom!) < 0.1)
+            delegate.state.windows = [QuotaWindow(["usedPercent": Double(100 - value), "windowDurationMins": 300] as [String: Any])!]
+            delegate.render()
+            delegate.surface.layoutSubtreeIfNeeded()
+            precondition(capsule.displayedPeriodLabel == "5h" && capsule.bounds.contains(capsule.periodLabelFrame))
+            precondition(abs(capsule.periodLabelFrame.maxY - renderer.numberBottom!) < 0.1)
+            if value == 100 {
+                precondition(rep.colorAt(x: 0, y: 0)!.alphaComponent == 0, "The corner must be transparent")
+                let image = rep.representation(using: .png, properties: [:])!
+                precondition(fingerprints.insert(image).inserted, "Each effect must display distinct artwork")
+            }
+        }
+
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let stillImage = captureEffect(renderer).representation(using: .png, properties: [:])
+            var stamps: [TimeInterval] = []
+            renderer.onFrame = { stamps.append($0) }
+            showHealth(reachable: true)
+            let deadline = Date().addingTimeInterval(2)
+            while stamps.count < 26 && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+            renderer.onFrame = nil
+            precondition(renderer.elapsed > paused && stamps.count >= 26, "The neon animation must resume on reconnect")
+            precondition(captureEffect(renderer).representation(using: .png, properties: [:]) != stillImage,
+                         "The visible artwork must move when the animation resumes")
+            let intervals = zip(stamps.dropFirst(4), stamps.dropFirst(3)).map { ($0 - $1) * 1000 }.sorted()
+            let median = String(format: "%.1f", intervals[intervals.count / 2])
+            let p95 = String(format: "%.1f", intervals[Int(Double(intervals.count - 1) * 0.95)])
+            print("Floating effect \(effect.rawValue): median frame interval \(median) ms, p95 \(p95) ms.")
+        } else {
+            showHealth(reachable: true)
+        }
+    }
+    let effectRenderer = delegate.surface.capsule.effectRenderer
+    delegate.setExpanded(true)
+    precondition(effectRenderer.currentFrame?.visible == false && effectRenderer.currentFrame?.animates == false)
+    delegate.changeFloatingEffect(effectItems().first!)
+    precondition(delegate.surface.capsule.effect == .classic && effectRenderer.currentFrame?.effect == .classic)
+    precondition(effectItems().first?.state == .on)
+    print("Passed: ten animated effects, fixed window frames, digits and period labels, transparency and synchronized menu warnings and motion.")
 
     let notesDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: notesDirectory) }
-    let noteURL = notesDirectory.appendingPathComponent("Notepad.txt")
+    let noteURL = notesDirectory.appendingPathComponent("Notepad.md")
     let testClipboard = NSPasteboard.withUniqueName()
     defer { testClipboard.releaseGlobally() }
     let notepad = NotepadController(fileURL: noteURL, clipboard: testClipboard)
     notepad.show()
-    guard let noteWindow = notepad.window, let scrollView = noteWindow.contentView as? NSScrollView,
-          let editor = scrollView.documentView as? NSTextView else { fatalError("Notepad must open a single editor") }
+    func modeButton(_ window: NSWindow) -> NSButton {
+        let controls = window.titlebarAccessoryViewControllers.flatMap { $0.view.subviews }
+        guard controls.count == 1, let button = controls.first as? NSButton else {
+            fatalError("Notepad must have one mode button")
+        }
+        return button
+    }
+    func toggleNoteMode(_ window: NSWindow) {
+        modeButton(window).performClick(nil)
+    }
+    func checkModeButton(_ window: NSWindow, editing: Bool) {
+        let button = modeButton(window)
+        let hint = editing ? tr("切换到预览模式", "Switch to Preview Mode") : tr("切换到编辑模式", "Switch to Edit Mode")
+        precondition(button.title.isEmpty && button.imagePosition == .imageOnly && button.image != nil && !button.isBordered)
+        precondition(button.toolTip == hint && button.accessibilityLabel() == hint)
+        guard let closeButton = window.standardWindowButton(.closeButton) else {
+            fatalError("Notepad must have a standard title bar")
+        }
+        let frame = button.convert(button.bounds, to: nil)
+        let closeFrame = closeButton.convert(closeButton.bounds, to: nil)
+        precondition(abs(frame.midY - closeFrame.midY - 1) <= 0.5, "Mode button glyph must align with the window controls")
+        precondition(abs(window.frame.width - frame.maxX - 10) <= 0.5, "Mode button must keep its right inset")
+    }
+    func noteEditor(_ window: NSWindow) -> NSTextView? {
+        let split = window.contentView as? NSSplitView
+        return (split?.arrangedSubviews.first as? NSScrollView)?.documentView as? NSTextView
+    }
+    func expectPreview(_ view: WKWebView, _ condition: String) {
+        var matched = false
+        var evaluating = false
+        let deadline = Date().addingTimeInterval(6)
+        while !matched && Date() < deadline {
+            if !evaluating {
+                evaluating = true
+                view.evaluateJavaScript(condition) { result, _ in
+                    evaluating = false
+                    matched = result as? Bool == true
+                }
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        precondition(matched, "Markdown preview did not match: \(condition)")
+    }
+    final class ImageDrop: NSObject, NSDraggingInfo {
+        let draggingLocation: NSPoint
+        let draggingPasteboard: NSPasteboard
+        let draggingDestinationWindow: NSWindow?
+        let draggingSourceOperationMask: NSDragOperation = .copy
+        let draggedImageLocation = NSPoint.zero
+        let draggedImage: NSImage? = nil
+        let draggingSource: Any? = nil
+        let draggingSequenceNumber = 0
+        let springLoadingHighlight: NSSpringLoadingHighlight = .none
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+
+        init(window: NSWindow, location: NSPoint, pasteboard: NSPasteboard) {
+            draggingDestinationWindow = window
+            draggingLocation = location
+            draggingPasteboard = pasteboard
+        }
+
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?,
+                                    classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        func resetSpringLoading() {}
+    }
+    guard let noteWindow = notepad.window, let split = noteWindow.contentView as? NSSplitView,
+          let preview = split.arrangedSubviews.first as? WKWebView else { fatalError("Notepad must open in preview mode") }
+    checkModeButton(noteWindow, editing: false)
+    precondition(split.arrangedSubviews.count == 1)
+    precondition(preview.frame.size == split.bounds.size)
+    noteWindow.setContentSize(NSSize(width: 494, height: 342))
+    let previewFrame = noteWindow.frame
+    toggleNoteMode(noteWindow)
+    guard let editor = noteEditor(noteWindow) else { fatalError("Edit mode must show the Markdown source") }
+    checkModeButton(noteWindow, editing: true)
+    precondition(noteWindow.frame.width > previewFrame.width)
+    precondition(split.arrangedSubviews.count == 2 && split.arrangedSubviews.last === preview)
+    precondition(preview.frame.minX > editor.enclosingScrollView!.frame.minX && preview.frame.width > 200)
     precondition(noteWindow.isVisible && editor.isEditable && !editor.isRichText && editor.string.isEmpty)
     let paragraph = String(repeating: "Review the draft. ", count: 10) + "Done."
     let draft = "  工作记录  \n\n  " + paragraph + "  "
@@ -1028,29 +1322,65 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     precondition(testClipboard.string(forType: .string) == "工作记录\n\n" + paragraph,
                  "Multiline copy must trim every line and preserve the line breaks")
     editor.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
-    let additionalText = "\n下一步"
+    let additionalText = "\n\n## 下一步\n\n- [x] **完成**\n\n<script>document.body.remove()</script>\n"
     editor.insertText(additionalText, replacementRange: editor.selectedRange())
+    expectPreview(preview, "document.querySelector('h2')?.textContent === '下一步' && document.querySelector('input:checked') !== null && document.querySelector('strong')?.textContent === '完成' && document.querySelector('script') === null")
+    let originalImage = notesDirectory.appendingPathComponent("截图 [1].png")
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8,
+                                  samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    try bitmap.representation(using: .png, properties: [:])!.write(to: originalImage)
+    precondition(editor.registeredDraggedTypes.contains(.fileURL))
+    testClipboard.clearContents()
+    precondition(testClipboard.writeObjects([originalImage as NSURL]))
+    layout.ensureLayout(for: container)
+    let dropPoint = NSPoint(x: editor.textContainerOrigin.x, y: editor.textContainerOrigin.y + layout.extraLineFragmentRect.midY)
+    let drop = ImageDrop(window: noteWindow, location: editor.convert(dropPoint, to: nil), pasteboard: testClipboard)
+    precondition(editor.draggingEntered(drop) == .copy && editor.prepareForDragOperation(drop) && editor.performDragOperation(drop))
+    try FileManager.default.removeItem(at: originalImage)
+    expectPreview(preview, "document.images.length === 1 && document.images[0].naturalWidth === 8 && document.images[0].alt === '截图 [1]'")
+    let markdownWithImage = editor.string
+    precondition(markdownWithImage.hasPrefix(draft + additionalText) && markdownWithImage.contains("](Notepad%20Images/"))
+    noteWindow.setContentSize(NSSize(width: 704, height: 380))
+    let editSize = noteWindow.frame.size
+    toggleNoteMode(noteWindow)
+    precondition(split.arrangedSubviews.count == 1 && split.arrangedSubviews.first === preview)
+    precondition(preview.frame.size == split.bounds.size)
+    precondition(noteWindow.frame == previewFrame)
+    checkModeButton(noteWindow, editing: false)
+    toggleNoteMode(noteWindow)
+    precondition(noteWindow.frame.size == editSize)
+    precondition(noteEditor(noteWindow) === editor && editor.string == markdownWithImage)
     noteWindow.performClose(nil)
     precondition(!noteWindow.isVisible)
+    notepad.show()
+    checkModeButton(noteWindow, editing: false)
+    precondition(noteEditor(noteWindow) == nil && noteWindow.frame == previewFrame)
+    noteWindow.performClose(nil)
     let reopenedNotepad = NotepadController(fileURL: noteURL, clipboard: testClipboard)
     reopenedNotepad.show()
-    let reopenedEditor = (reopenedNotepad.window?.contentView as? NSScrollView)?.documentView as? NSTextView
-    precondition(reopenedEditor?.string == draft + additionalText)
-    reopenedNotepad.window?.close()
+    let reopenedWindow = reopenedNotepad.window!
+    let reopenedPreview = (reopenedWindow.contentView as? NSSplitView)?.arrangedSubviews.first as! WKWebView
+    expectPreview(reopenedPreview, "document.images.length === 1 && document.images[0].naturalWidth === 8")
+    toggleNoteMode(reopenedWindow)
+    precondition(noteEditor(reopenedWindow)?.string == markdownWithImage)
+    reopenedWindow.performClose(nil)
 
-    let previousURL = noteURL.deletingPathExtension().appendingPathExtension("md")
+    let previousURL = noteURL.deletingPathExtension().appendingPathExtension("txt")
     let previousText = "# 较新的笔记"
     try previousText.write(to: previousURL, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: noteURL.path)
     let previousNotepad = NotepadController(fileURL: noteURL, clipboard: testClipboard)
     previousNotepad.show()
-    let previousEditor = (previousNotepad.window?.contentView as? NSScrollView)?.documentView as? NSTextView
+    toggleNoteMode(previousNotepad.window!)
+    let previousEditor = noteEditor(previousNotepad.window!)
     precondition(previousEditor?.string == previousText && previousEditor?.isRichText == false)
     previousEditor?.insertText(additionalText, replacementRange: NSRange(location: (previousText as NSString).length, length: 0))
     previousNotepad.window?.performClose(nil)
     let retainedText = try String(contentsOf: noteURL, encoding: .utf8)
     let updatedText = try String(contentsOf: previousURL, encoding: .utf8)
-    precondition(retainedText == draft + additionalText && updatedText == previousText + additionalText)
-    print("Passed: plain-text Notepad, selection, clipboard, autosave and reopening existing notes.")
+    precondition(retainedText == markdownWithImage && updatedText == previousText + additionalText)
+    print("Passed: Markdown Notepad modes, live preview, images, selection, clipboard, autosave and existing notes.")
 } else if CommandLine.arguments.contains("--token-usage-test") {
     try runTokenUsageTests()
 } else if CommandLine.arguments.contains("--vpn-recovery-test") {
@@ -1128,10 +1458,17 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     precondition(displayFormatter("yyyy-MM-dd HH:mm", zone: TimeZone(identifier: "America/Los_Angeles")!).string(from: predicted.date) == "2026-09-07 19:30")
     let winter = parseBenefitReset("2026-01-08 10:30:00")!
     precondition(displayFormatter("yyyy-MM-dd HH:mm", zone: TimeZone(identifier: "America/Los_Angeles")!).string(from: winter.date) == "2026-01-07 18:30")
-    precondition(QuotaDisplayState(windows: both).menuTitle == "Codex 37%")
-    precondition(QuotaDisplayState(windows: both, availableVersion: "1.0.1").menuTitle == "Codex 37% ↑")
-    precondition(QuotaDisplayState(windows: both, error: "离线").menuTitle == "Codex 37% ⚠︎")
-    precondition(QuotaDisplayState(error: "离线").menuTitle == "Codex —")
+    precondition(QuotaDisplayState(windows: both).menuTitle == "Codex 37% week")
+    precondition(QuotaDisplayState(windows: both, availableVersion: "1.0.1").menuTitle == "Codex 37% week ↑")
+    precondition(QuotaDisplayState(windows: both, error: "离线").menuTitle == "Codex 37% week ⚠︎")
+    let shortWindow = QuotaWindow(window(90, 300))!
+    precondition(QuotaDisplayState(windows: [shortWindow] + both).menuTitle == "Codex 10% 5h")
+    precondition(QuotaDisplayState(error: "离线").menuTitle == "Codex — ⚠︎")
+    precondition(QuotaDisplayState(internetReachable: false, refreshing: true).menuTitle == "Codex ··· ⚠︎")
+    precondition(!QuotaDisplayState(error: "查询超时", internetReachable: true, quotaMayHaveNetworkFailure: true).animatesFloatingEffect)
+    precondition(!QuotaDisplayState(error: "登录失败", internetReachable: true).animatesFloatingEffect)
+    precondition(!QuotaDisplayState().animatesFloatingEffect)
+    precondition(QuotaDisplayState(internetReachable: true).animatesFloatingEffect)
     let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
     let capsuleSize = NSSize(width: 66, height: 34)
     let resizedCapsule = NSSize(width: 84, height: 34)

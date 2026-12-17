@@ -46,12 +46,18 @@ struct QuotaDisplayState {
     var planType: String?
     var lastUpdated: Date?
     var error: String?
-    var networkUnavailable = false
-    var quotaNetworkReachable = false
+    var internetReachable: Bool?
+    var quotaMayHaveNetworkFailure = false
+    var networkUnavailable: Bool { internetReachable == false }
+    var hasQuotaNetworkWarning: Bool { quotaMayHaveNetworkFailure && internetReachable == true }
+    var hasWarning: Bool { networkUnavailable || error != nil }
+    var animatesFloatingEffect: Bool {
+        internetReachable == true && !hasWarning
+    }
     var warning: String? {
         if networkUnavailable { return tr("网络连接不可用，请稍后重试。", "Internet unavailable. Please try again later.") }
-        if error != nil && quotaNetworkReachable {
-            return tr("额度查询异常，联网检测正常。", "Quota query failed; connectivity checks passed.")
+        if error != nil && hasQuotaNetworkWarning {
+            return tr("额度查询异常，外网探测正常。", "Quota query failed. Internet reachability checks passed.")
         }
         return error
     }
@@ -69,11 +75,20 @@ struct QuotaDisplayState {
     var codeActivityError: String?
     var tokenUsage: DailyTokenUsage?
     var tokenUsageError: String?
-    var remaining: Int? { windows.map({ $0.remaining }).min() }
+    var displayedWindow: QuotaWindow? { windows.min { $0.remaining < $1.remaining } }
+    var remaining: Int? { displayedWindow?.remaining }
+    var periodLabel: String? {
+        guard let minutes = displayedWindow?.minutes else { return nil }
+        if minutes == 10080 { return "week" }
+        if minutes % 1440 == 0 { return "\(minutes / 1440)d" }
+        if minutes % 60 == 0 { return "\(minutes / 60)h" }
+        return "\(minutes)m"
+    }
     var menuTitle: String {
         let update = availableVersion == nil ? "" : " ↑"
-        guard let remaining = remaining else { return (refreshing ? "Codex ···" : "Codex —") + update }
-        return "Codex \(remaining)%\(warning == nil ? "" : " ⚠︎")" + update
+        let value = remaining.map { "\($0)%" } ?? (refreshing ? "···" : "—")
+        let period = periodLabel.map { " \($0)" } ?? ""
+        return "Codex \(value)\(period)\(hasWarning ? " ⚠︎" : "")" + update
     }
     var freshness: String {
         if refreshing { return tr("正在更新", "Updating") }
@@ -81,7 +96,7 @@ struct QuotaDisplayState {
         let format = displayFormatter("HH:mm:ss")
         return "\(statePrefix) \(format.string(from: date))"
     }
-    private var statePrefix: String { warning == nil ? tr("已更新", "Updated") : tr("上次更新", "Last update") }
+    private var statePrefix: String { hasWarning ? tr("上次更新", "Last update") : tr("已更新", "Updated") }
 }
 
 func membershipPlanLabel(_ plan: String?) -> String {
@@ -153,8 +168,9 @@ func quotaAccent(_ remaining: Int) -> NSColor {
     }
 }
 
-func drawQuotaSurface(_ bounds: NSRect, radius: CGFloat) {
+func drawQuotaSurface(_ bounds: NSRect, radius: CGFloat, showsEdge: Bool = true) {
     NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
     let shape = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
     shape.addClip()
     let dark = quotaIsDark()
@@ -162,6 +178,7 @@ func drawQuotaSurface(_ bounds: NSRect, radius: CGFloat) {
         ? NSGradient(starting: NSColor(srgbRed: 0.105, green: 0.12, blue: 0.135, alpha: 1), ending: NSColor(srgbRed: 0.085, green: 0.098, blue: 0.112, alpha: 1))!
         : NSGradient(starting: NSColor(srgbRed: 0.985, green: 0.99, blue: 0.995, alpha: 1), ending: NSColor(srgbRed: 0.955, green: 0.965, blue: 0.975, alpha: 1))!
     gradient.draw(in: bounds, angle: 90)
+    guard showsEdge else { return }
     let edgeWidth: CGFloat = 0.5
     let edgeInset = edgeWidth / 2
     quotaAccent(80).withAlphaComponent(dark ? 0.16 : 0.14).setStroke()
@@ -169,7 +186,6 @@ func drawQuotaSurface(_ bounds: NSRect, radius: CGFloat) {
                             xRadius: radius - edgeInset, yRadius: radius - edgeInset)
     edge.lineWidth = edgeWidth
     edge.stroke()
-    NSGraphicsContext.restoreGraphicsState()
 }
 
 final class QuotaProgressView: NSView {
@@ -284,71 +300,97 @@ private func codeActivityNumber(_ value: Int) -> String {
     return String(value)
 }
 
+private final class QuotaPeriodLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class QuotaCapsuleView: NSView {
-    static let height: CGFloat = 38
-    private static let sidePadding: CGFloat = 14
-    private static let ringDiameter: CGFloat = 18
-    private static let gap: CGFloat = 6
-    private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
-    let state: QuotaDisplayState
-    private let valueLine: CTLine
-    private let valueBounds: CGRect
+    private static let classicDiameter: CGFloat = {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: FloatingEffect.fullReadout, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+        ]))
+        let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        return ceil(hypot(ink.width, ink.height) + 2 * (5 + 3.6)) + 24
+    }()
+    private(set) var state: QuotaDisplayState
+    private(set) var effect: FloatingEffect
+    let effectRenderer = FloatingEffectRenderer(frame: .zero)
+    private let periodText = QuotaPeriodLabel(labelWithString: "")
+    var periodLabelFrame: NSRect { periodText.frame }
+    var displayedPeriodLabel: String { periodText.stringValue }
     var onDrag: ((NSEvent) -> Void)?
 
-    private static func valueLayout(for state: QuotaDisplayState) -> (line: CTLine, bounds: CGRect, size: NSSize) {
-        let value = state.remaining.map { "\($0)%" } ?? (state.refreshing ? "···" : "—")
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
-            .font: valueFont,
-            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
-        ]))
-        // Match the visible glyph edge, including the side bearing of the percent sign.
-        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-        let width = ceil(sidePadding * 2 + ringDiameter + gap + bounds.width)
-        return (line, bounds, NSSize(width: width, height: height))
+    private static func readout(for state: QuotaDisplayState) -> String {
+        state.remaining.map(String.init) ?? (state.refreshing ? "···" : "—")
     }
 
-    static func fittingSize(for state: QuotaDisplayState) -> NSSize { valueLayout(for: state).size }
+    static func fittingSize(effect: FloatingEffect = .classic) -> NSSize {
+        effect.fittingSize(classicDiameter: classicDiameter)
+    }
 
-    init(state: QuotaDisplayState) {
+    init(state: QuotaDisplayState, effect: FloatingEffect = .classic) {
         self.state = state
-        let layout = Self.valueLayout(for: state)
-        valueLine = layout.line
-        valueBounds = layout.bounds
-        super.init(frame: NSRect(origin: .zero, size: layout.size))
+        self.effect = effect
+        super.init(frame: NSRect(origin: .zero, size: Self.fittingSize(effect: effect)))
+        effectRenderer.frame = bounds
+        effectRenderer.autoresizingMask = [.width, .height]
+        addSubview(effectRenderer)
+        periodText.font = .systemFont(ofSize: 8, weight: .semibold)
+        periodText.alignment = .center
+        periodText.textColor = .white
+        periodText.isBezeled = false
+        periodText.drawsBackground = false
+        periodText.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 10)
+        addSubview(periodText)
+        updateEffectActivity(visible: false, animates: false)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(tr("Codex 剩余额度", "Codex remaining quota") + " " + (state.remaining.map { "\($0)%" } ?? "—"))
-        toolTip = tr("悬停查看详情 · 拖动调整位置", "Hover for details · Drag to move")
+        updateLabels()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    func update(state: QuotaDisplayState, effect: FloatingEffect) {
+        self.state = state
+        if self.effect != effect {
+            self.effect = effect
+            setFrameSize(Self.fittingSize(effect: effect))
+        }
+        updateLabels()
+        needsDisplay = true
+    }
+
+    private func updateLabels() {
+        periodText.stringValue = state.periodLabel ?? ""
+        periodText.textColor = .white
+        setAccessibilityLabel(tr("Codex 剩余额度", "Codex remaining quota") + " " + (state.remaining.map { "\($0)%" } ?? "—") + (state.periodLabel.map { " \($0)" } ?? ""))
+        toolTip = tr("悬停查看详情 · 拖动调整位置", "Hover for details · Drag to move")
+    }
+
+    func updateEffectActivity(visible: Bool, animates: Bool) {
+        effectRenderer.update(FloatingEffectFrame(
+            effect: effect,
+            label: Self.readout(for: state),
+            remaining: state.remaining ?? 0,
+            visible: visible,
+            animates: visible && animates,
+            darkDial: effect == .classic && quotaIsDark(effectiveAppearance),
+            warning: effect == .classic && state.hasWarning
+        ))
+        positionPeriodLabel()
+    }
+
+    override func layout() {
+        super.layout()
+        positionPeriodLabel()
+    }
+
+    private func positionPeriodLabel() {
+        guard let bottom = effectRenderer.numberBottom else { return }
+        periodText.frame = NSRect(x: 0, y: bottom - 10, width: bounds.width, height: 10)
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onDrag?(event) }
-    override func draw(_ dirtyRect: NSRect) {
-        let contentWidth = Self.ringDiameter + Self.gap + valueBounds.width
-        let left = bounds.midX - contentWidth / 2
-        let center = NSPoint(x: left + Self.ringDiameter / 2, y: bounds.midY)
-        let strokeWidth: CGFloat = 2
-        let radius = (Self.ringDiameter - strokeWidth) / 2
-        let ring = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-        ring.lineWidth = strokeWidth; (quotaIsDark() ? NSColor.white.withAlphaComponent(0.15) : NSColor.black.withAlphaComponent(0.16)).setStroke(); ring.stroke()
-        if let remaining = state.remaining, remaining > 0 {
-            let arc = NSBezierPath(); arc.lineWidth = strokeWidth; arc.lineCapStyle = .round
-            arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - CGFloat(remaining) * 3.6, clockwise: true)
-            (state.warning == nil ? quotaAccent(remaining) : quotaAccent(20)).setStroke(); arc.stroke()
-        }
-        if let context = NSGraphicsContext.current?.cgContext {
-            context.saveGState()
-            context.setFillColor(primaryInk.cgColor)
-            context.textMatrix = .identity
-            context.textPosition = CGPoint(x: left + Self.ringDiameter + Self.gap - valueBounds.minX,
-                                           y: bounds.midY - valueBounds.midY)
-            CTLineDraw(valueLine, context)
-            context.restoreGState()
-        }
-        if state.warning != nil {
-            quotaAccent(20).setFill(); NSBezierPath(ovalIn: NSRect(x: center.x - 2, y: center.y - 2, width: 4, height: 4)).fill()
-        }
-    }
 }
 
 private class QuotaIconButton: NSButton {
@@ -654,11 +696,13 @@ final class QuotaCardView: NSView {
     private(set) var rulerButton: NSButton!
     private(set) var colorPickerButton: NSButton!
     private(set) var calendarButton: NSButton!
+    private(set) var passwordButton: NSButton!
     var onQuit: (() -> Void)?
     var onOpenNotepad: (() -> Void)?
     var onOpenCalendar: (() -> Void)?
     var onOpenRuler: (() -> Void)?
     var onOpenColorPicker: (() -> Void)?
+    var onOpenPassword: (() -> Void)?
     var onShowReason: ((NSButton) -> Void)?
     var onDrag: ((NSEvent) -> Void)?
 
@@ -716,7 +760,7 @@ final class QuotaCardView: NSView {
         }
         let errorY = headerHeight + CGFloat(blockCount) * 122
         if let error = state.warning {
-            let message = text(usesEnglish && !state.networkUnavailable && !state.quotaNetworkReachable ? "Quota unavailable. Check your connection and Codex login, then refresh." : error, x: 20, y: errorY, width: 240, height: 39, size: 10, color: quotaAccent(20))
+            let message = text(usesEnglish && !state.networkUnavailable && !state.hasQuotaNetworkWarning ? "Quota unavailable. Check your connection and Codex login, then refresh." : error, x: 20, y: errorY, width: 240, height: 39, size: 10, color: quotaAccent(20))
             message.maximumNumberOfLines = 2; message.lineBreakMode = .byWordWrapping; message.toolTip = message.stringValue
         }
         let benefitY = errorY + (state.warning == nil ? 0 : 44)
@@ -794,17 +838,21 @@ final class QuotaCardView: NSView {
         let quitLabel = tr("退出 Codex Quota", "Quit Codex Quota")
         quitButton = UtilityToolButton(frame: toolFrame, resource: "UtilityQuit", help: quitLabel, accessibilityLabel: quitLabel)
         notepadButton = UtilityToolButton(frame: toolFrame, resource: "UtilityNotepad",
-                                         help: tr("Markdown 编辑器：实时预览并自动保存", "Markdown editor: live preview and autosave"),
-                                         accessibilityLabel: tr("Markdown 编辑器", "Markdown Editor"))
+                                         help: tr("Markdown 记事本：实时预览并自动保存", "Markdown Notepad: live preview and autosave"),
+                                         accessibilityLabel: tr("Markdown 记事本", "Markdown Notepad"))
         rulerButton = RulerToolButton(frame: toolFrame)
         colorPickerButton = ColorPickerToolButton(frame: toolFrame)
         calendarButton = CalendarToolButton(frame: toolFrame)
+        passwordButton = UtilityToolButton(frame: toolFrame, resource: "UtilityPassword",
+                                          help: tr("离线生成随机密码", "Generate random passwords offline"),
+                                          accessibilityLabel: tr("随机密码", "Password Generator"))
         let tools: [(NSButton, Selector)] = [
             (quitButton, #selector(quitApplication)),
             (notepadButton, #selector(openNotepad)),
             (rulerButton, #selector(openRuler)),
             (colorPickerButton, #selector(openColorPicker)),
-            (calendarButton, #selector(openCalendar))
+            (calendarButton, #selector(openCalendar)),
+            (passwordButton, #selector(openPassword))
         ]
         let toolStride = (toolsSeparator.frame.width - toolFrame.width) / CGFloat(tools.count - 1)
         for (index, (button, action)) in tools.enumerated() {
@@ -851,6 +899,7 @@ final class QuotaCardView: NSView {
     @objc private func openNotepad() { onOpenNotepad?() }
     @objc private func openRuler() { onOpenRuler?() }
     @objc private func openCalendar() { onOpenCalendar?() }
+    @objc private func openPassword() { onOpenPassword?() }
     @objc private func openColorPicker() { onOpenColorPicker?() }
     @objc private func showReason(_ sender: NSButton) { onShowReason?(sender) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

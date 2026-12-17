@@ -1,8 +1,6 @@
 import AppKit
-import QuartzCore
 
 func renderQuotaPreviews(to directory: URL) throws {
-    checkPerimeterParticles()
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let now = Date()
     func window(_ used: Double, minutes: Int = 10080, reset: TimeInterval = 86400 * 3 + 3600 * 4) -> QuotaWindow {
@@ -15,7 +13,7 @@ func renderQuotaPreviews(to directory: URL) throws {
         ("empty", QuotaDisplayState(windows: [window(100, reset: -10)], lastUpdated: now)),
         ("full", QuotaDisplayState(windows: [window(0)], lastUpdated: now)),
         ("loading", QuotaDisplayState(refreshing: true)),
-        ("offline", QuotaDisplayState(windows: [window(64)], lastUpdated: now.addingTimeInterval(-180), error: "查询超时，保留上次数据；稍后自动重试。")),
+        ("offline", QuotaDisplayState(windows: [window(64)], lastUpdated: now.addingTimeInterval(-180), internetReachable: false)),
         ("login", QuotaDisplayState(error: "请在 Codex 中登录后，再点刷新。")),
         ("update", QuotaDisplayState(windows: [window(64)], lastUpdated: now, availableVersion: "1.0.1")),
         ("refreshing", QuotaDisplayState(windows: [window(64)], lastUpdated: now, refreshing: true))
@@ -71,16 +69,17 @@ func renderQuotaPreviews(to directory: URL) throws {
             let ruler = view.card.rulerButton!
             let picker = view.card.colorPickerButton!
             let calendar = view.card.calendarButton!
-            let tools = [quit, notepad, ruler, picker, calendar]
+            let password = view.card.passwordButton!
+            let tools = [quit, notepad, ruler, picker, calendar, password]
             let fields = view.card.subviews.compactMap { $0 as? NSTextField }
             let toolsTitle = fields.first { $0.stringValue == tr("辅助工具", "Utilities") }!
             let freshness = fields.first { $0.stringValue == state.freshness }!
             precondition(quit.frame.minY == toolsTitle.frame.maxY + 16, "Tools must sit below their title")
-            precondition(quit.frame.minX == 20 && calendar.frame.maxX == 260, "Tools must align with both content edges")
+            precondition(quit.frame.minX == 20 && abs(password.frame.maxX - 260) < 0.01, "Tools must align with both content edges")
             let gap = notepad.frame.minX - quit.frame.maxX
             precondition(gap > 0)
             for (left, right) in zip(tools, tools.dropFirst()) {
-                precondition(right.frame.minX == left.frame.maxX + gap && right.frame.minY == left.frame.minY)
+                precondition(abs(right.frame.minX - left.frame.maxX - gap) < 0.01 && right.frame.minY == left.frame.minY)
             }
             precondition(freshness.frame.minY == quit.frame.maxY + 16 + 13, "Utilities must precede the update status with 16pt bottom padding")
             var activated: NSButton?
@@ -89,6 +88,7 @@ func renderQuotaPreviews(to directory: URL) throws {
             view.card.onOpenRuler = { activated = ruler }
             view.card.onOpenColorPicker = { activated = picker }
             view.card.onOpenCalendar = { activated = calendar }
+            view.card.onOpenPassword = { activated = password }
             for button in tools {
                 precondition(button.title.isEmpty)
                 precondition(view.hitTest(button.convert(NSPoint(x: 18, y: 18), to: host)) === button)
@@ -152,6 +152,10 @@ func renderQuotaPreviews(to directory: URL) throws {
             let compact = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             compact.size = view.bounds.size
             appearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: compact) }
+            precondition(compact.pixelsWide == compact.pixelsHigh, "The compact panel must be square")
+            let midpoint = compact.pixelsWide / 2
+            precondition(compact.colorAt(x: midpoint, y: midpoint)!.alphaComponent > 0.99, "The number must have a solid backdrop")
+            precondition(compact.colorAt(x: 1, y: 1)!.alphaComponent == 0, "The corners around the dial must be transparent")
             try compact.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("capsule-" + filename))
             checked += 1
         }
@@ -164,66 +168,26 @@ func renderQuotaPreviews(to directory: URL) throws {
     print("Rendered \(checked) previews; bounds, single-line text widths and refresh-button states passed.")
 }
 
-private func checkPerimeterParticles() {
-    let particles = QuotaPerimeterParticles()
-    let compact = CGRect(x: 0, y: 0, width: 65, height: QuotaCapsuleView.height)
-    let widerCapsule = CGRect(x: 0, y: 0, width: 105, height: QuotaCapsuleView.height)
-    func orbits() -> [CAKeyframeAnimation] {
-        (particles.layer.sublayers ?? []).compactMap { $0.animation(forKey: "orbit") as? CAKeyframeAnimation }
-    }
-    func neonAnimations() -> [CAAnimationGroup] {
-        (particles.layer.sublayers ?? []).compactMap { $0.animation(forKey: "neon") as? CAAnimationGroup }
-    }
-
-    particles.update(in: compact, isDark: true, reduceMotion: false)
-    let compactOrbits = orbits()
-    let compactNeon = neonAnimations()
-    precondition(!particles.layer.isHidden && compactOrbits.count == 9)
-    precondition(compactOrbits.allSatisfy {
-        guard let path = $0.path else { return false }
-        return compact.contains(path.boundingBoxOfPath) && $0.calculationMode == .paced && $0.repeatCount == .infinity
-    })
-    precondition(compactNeon.count == 9 && compactNeon.allSatisfy {
-        let tints = ($0.animations ?? []).compactMap { $0 as? CAKeyframeAnimation }
-        return $0.repeatCount == .infinity && tints.compactMap(\.keyPath) == ["backgroundColor", "shadowColor"]
-            && tints.allSatisfy { $0.calculationMode == .linear && $0.values?.count == 6 }
-    })
-    particles.update(in: compact, isDark: true, reduceMotion: false)
-    precondition(orbits().map(\.beginTime) == compactOrbits.map(\.beginTime), "Refresh must keep the orbit phases")
-    precondition(neonAnimations().map(\.beginTime) == compactNeon.map(\.beginTime), "Refresh must keep the neon phases")
-
-    particles.update(in: widerCapsule, isDark: false, reduceMotion: false)
-    precondition(orbits().first?.path?.boundingBoxOfPath.width ?? 0 > compact.width)
-
-    particles.update(in: widerCapsule, isDark: false, reduceMotion: true)
-    precondition(orbits().isEmpty && neonAnimations().isEmpty)
-    precondition(particles.layer.sublayers?.filter { !$0.isHidden }.count == 3)
-    particles.stop()
-    precondition(particles.layer.isHidden && orbits().isEmpty)
+func checkHiddenFloatingEffect(in surface: HoverSurface) {
+    let frame = surface.capsule.effectRenderer.currentFrame
+    precondition(frame?.visible == false && frame?.animates == false, "An expanded panel must stop its floating animation")
 }
 
-func checkHiddenPerimeterParticles(in surface: HoverSurface) {
-    let dots = surface.perimeterParticles.layer.sublayers ?? []
-    precondition(!dots.isEmpty && dots.allSatisfy { $0.isHidden && ($0.animationKeys() ?? []).isEmpty },
-                 "An expanded panel must hide the particles and stop their animations")
-}
-
-func checkVisiblePerimeterParticles(in surface: HoverSurface) {
+func checkVisibleFloatingEffect(in surface: HoverSurface) {
     surface.layoutSubtreeIfNeeded()
+    let renderer = surface.capsule.effectRenderer
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    precondition(renderer.currentFrame?.visible == true && renderer.currentFrame?.animates == !reduceMotion)
+    let start = renderer.elapsed
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-    let overlay = surface.perimeterParticles.layer
-    guard overlay.superlayer != nil, !overlay.isHidden, let dot = overlay.sublayers?.first else {
-        preconditionFailure("A visible capsule must show perimeter particles")
-    }
-    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-    guard let first = dot.presentation(), let firstColor = first.backgroundColor, let firstGlow = first.shadowColor else {
-        preconditionFailure("A visible particle must have a rendered color and position")
-    }
-    let firstPosition = first.position
-    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-    guard let current = dot.presentation(), let currentColor = current.backgroundColor, let currentGlow = current.shadowColor else {
-        preconditionFailure("The particle must stay visible during its orbit")
-    }
-    precondition(current.position != firstPosition, "The rendered particle must move around the capsule")
-    precondition(currentColor != firstColor && currentGlow != firstGlow, "The dot and its glow must change color")
+    precondition(reduceMotion ? renderer.elapsed == start : renderer.elapsed > start)
+}
+
+func checkPausedFloatingEffect(in surface: HoverSurface) {
+    surface.layoutSubtreeIfNeeded()
+    let renderer = surface.capsule.effectRenderer
+    precondition(renderer.currentFrame?.visible == true && renderer.currentFrame?.animates == false)
+    let start = renderer.elapsed
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    precondition(renderer.elapsed == start, "A paused floating effect must retain its last frame")
 }

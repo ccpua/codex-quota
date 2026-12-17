@@ -28,12 +28,10 @@ enum VPNRecoveryLog {
     }
 }
 
-/// Probe independently of quota requests: a successful/cached RPC is not a
-/// connectivity test, and a token-refresh transport failure may look like auth.
 final class VPNNetworkCheck {
     enum Target: String {
-        case internet
-        case codex
+        case internet = "Internet"
+        case codex = "Codex"
 
         var endpoints: [URL] {
             switch self {
@@ -47,31 +45,24 @@ final class VPNNetworkCheck {
         }
     }
 
+    private let target: Target
     private let session: URLSession
-    private let endpoints: [URL]?
+    private let endpoints: [URL]
     private var tasks: [URLSessionDataTask] = []
     private var generation = 0
-    private var activeTarget: Target?
 
-    init(configuration: URLSessionConfiguration = .ephemeral,
+    init(target: Target = .internet, configuration: URLSessionConfiguration = .ephemeral,
          endpoints: [URL]? = nil) {
         configuration.timeoutIntervalForRequest = 5
         configuration.timeoutIntervalForResource = 6
         configuration.urlCache = nil
         session = URLSession(configuration: configuration)
-        self.endpoints = endpoints
+        self.target = target
+        self.endpoints = endpoints ?? target.endpoints
     }
 
-    func check(target: Target = .internet, _ completion: @escaping (Bool) -> Void) {
-        // A quota transport failure must check its own routes. A response from
-        // an unrelated site cannot establish that a split-tunnel route works.
-        if !tasks.isEmpty {
-            guard activeTarget != target else { return }
-            cancel()
-        }
-        let endpoints = self.endpoints ?? target.endpoints
-        guard !endpoints.isEmpty else { return }
-        activeTarget = target
+    func check(_ completion: @escaping (Bool) -> Void) {
+        guard tasks.isEmpty, !endpoints.isEmpty else { return }
         generation += 1
         let currentGeneration = generation
         var remaining = endpoints.count
@@ -82,20 +73,13 @@ final class VPNNetworkCheck {
                 DispatchQueue.main.async {
                     guard let self, self.generation == currentGeneration else { return }
                     remaining -= 1
-                    // Any HTTPS response proves reachability. HTTP 403/500 from
-                    // a service is not a reason to repeatedly restart the VPN.
+                    // Even an HTTP error response confirms the endpoint is reachable.
                     let reachable = response is HTTPURLResponse
-                    // General internet checks accept either endpoint. Codex
-                    // needs both the quota and login routes to be reachable.
-                    if target == .codex && !reachable {
+                    // Either public endpoint suffices. Codex needs both the quota and login routes.
+                    let decided = self.target == .internet ? reachable : !reachable
+                    if decided || remaining == 0 {
                         self.cancel()
-                        completion(false)
-                    } else if target == .internet && reachable {
-                        self.cancel()
-                        completion(true)
-                    } else if remaining == 0 {
-                        self.cancel()
-                        completion(target == .codex)
+                        completion(reachable)
                     }
                 }
             }
@@ -108,7 +92,6 @@ final class VPNNetworkCheck {
         generation += 1
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
-        activeTarget = nil
     }
 }
 
@@ -354,11 +337,10 @@ final class VPNRecovery {
     private let logger: (String) -> Void
     private var running = false
     private var checkingSystemVPN = false
-    private var networkReachable = true
+    private var networkReachable: Bool?
     private var stopped = false
     private var lastAttempt: TimeInterval?
     private var lastConnectivity: String?
-    private var awaitingQuotaNetworkCheck = false
     private var lastSkip: String?
     private(set) var lastMessage: String?
     var onReconnect: (() -> Void)?
@@ -379,18 +361,21 @@ final class VPNRecovery {
         self.logger = logger
     }
 
+    func networkRouteChanged() {
+        networkReachable = nil
+    }
+
     func networkCheckCompleted(reachable: Bool, target: VPNNetworkCheck.Target = .internet) {
         guard !stopped else { return }
         networkReachable = reachable
-        let status = "Connectivity check (\(target.rawValue)): \(reachable ? "online" : "offline")"
+        let status = "\(target.rawValue) reachability: \(reachable ? "online" : "offline")"
         if lastConnectivity != status {
             lastConnectivity = status
             log(status)
         }
-        if reachable && awaitingQuotaNetworkCheck {
-            skip("Quota request failed, but connectivity checks passed. AmneziaVPN restart skipped.")
+        if reachable && target == .codex {
+            skip("Quota request failed, but both Codex endpoints responded. AmneziaVPN restart skipped.")
         }
-        awaitingQuotaNetworkCheck = false
         if !reachable { reconnectAfterConfirmedOutage() }
     }
 
@@ -398,7 +383,6 @@ final class VPNRecovery {
         // A quota/API failure is only a reason to check connectivity. It must
         // never directly restart a healthy connection, even after the cooldown.
         guard mayBeNetworkFailure, !stopped, configuration().canRun else { return }
-        awaitingQuotaNetworkCheck = true
         onNetworkCheckRequested?()
     }
 
@@ -417,7 +401,7 @@ final class VPNRecovery {
         systemVPN.check { [weak self] state in
             guard let self else { return }
             self.checkingSystemVPN = false
-            guard !self.stopped, !self.networkReachable, self.configuration().canRun else { return }
+            guard !self.stopped, self.networkReachable == false, self.configuration().canRun else { return }
             switch state {
             case .otherVPNConnected:
                 self.skip("Another system VPN is connected. AmneziaVPN restart skipped.")

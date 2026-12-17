@@ -46,6 +46,8 @@ Switch `px` / `pt` for backing pixels or logical screen points. Cross-display di
 
 **Color Picker:** click the purple eyedropper icon to use the native macOS screen-sampling magnifier. After selecting a color, the result panel shows a swatch, HEX and RGB; click either value to copy. Use “Pick another color” to resample. Esc cancels sampling and restores the previous result. Values are converted to 8-bit sRGB.
 
+**Password Generator:** Click the key in Utilities. Generate 1–20 passwords with 8–128 characters, selectable character classes, custom symbols, and exclusions. Results are shown in full and can be copied individually or together. No history is stored.
+
 ### Perpetual calendar
 
 Click the calendar icon under Utilities to open a compact 344×448pt calendar. Browse 1900–2100 with Gregorian dates, Chinese lunar dates, the sexagenary year, zodiac and festivals. Click the month heading for a year/month picker, including direct year entry. Rounded controls change months, return to Today and close the window. Select a day for details; arrows move by day/week, Page Up / Page Down change months, and Home returns to today. Dates use the app's selected time zone.
