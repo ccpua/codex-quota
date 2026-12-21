@@ -25,6 +25,7 @@
 
 鼠标悬停胶囊查看详情，拖动可调整位置；右键菜单可检查更新，或设置语言、外观和刷新间隔，也可退出程序。
 
+
 ## 辅助工具
 
 辅助工具提供屏幕测量和颜色拾取器，图标悬停可查看用途。
@@ -75,6 +76,8 @@
 
 <details>
 <summary>可选：从源码安装</summary>
+
+本地打包可运行 `zsh package_dmg.sh`，分别生成 `arm64`（Apple Silicon）和 `x86_64`（Intel）安装包。构建目标为 macOS 13；Intel 实机及旧版 macOS 的兼容性仍需验证。已有同名安装包不会被覆盖，可通过 `CODEX_QUOTA_DIST_DIR` 指定输出目录。
 
 需要 Python 3.8+ 和 Xcode Command Line Tools（运行 `xcode-select --install` 安装）。在项目文件夹中执行：
 

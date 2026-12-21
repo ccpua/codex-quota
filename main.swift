@@ -536,12 +536,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         state.refreshing = true; render(); client.refresh()
     }
     private func monitorNetwork() {
-        networkPathMonitor.pathUpdateHandler = { [weak self] _ in
+        networkPathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             // Discard probes started on the old route, then test the new route.
             self.networkCheck.cancel()
             self.codexNetworkCheck.cancel()
             self.vpnRecovery.networkRouteChanged()
+            if path.status != .satisfied { self.state.internetReachable = false }
             self.render()
             self.refreshNetworkHealth()
         }
@@ -987,6 +988,9 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     panelTestArguments[FloatingEffect.preferenceKey] = "electric"
     defaults.setVolatileDomain(panelTestArguments, forName: UserDefaults.argumentDomain)
     precondition(FloatingEffect.selected() == .classic, "A removed effect must fall back to the classic ring")
+    panelTestArguments[FloatingEffect.preferenceKey] = "qinghe"
+    defaults.setVolatileDomain(panelTestArguments, forName: UserDefaults.argumentDomain)
+    precondition(FloatingEffect.selected() == .classic, "The removed Qinghe effect must fall back to the classic ring")
     panelTestArguments[FloatingEffect.preferenceKey] = FloatingEffect.classic.rawValue
     defaults.setVolatileDomain(panelTestArguments, forName: UserDefaults.argumentDomain)
     func setCollapse(_ enabled: Bool) {
@@ -1413,10 +1417,10 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
     precondition(AppVersion("1.10.0")! > AppVersion("1.9.9")!)
     precondition(AppVersion("v1.0.5")?.string == "1.0.5" && AppVersion("v1.0.5")?.releaseTag == "v1.0.5")
     precondition(AppVersion("1.0") == nil && AppVersion("latest") == nil)
-    precondition(updateDownloadURL(for: "1.2.3")?.absoluteString == "https://github.com/ccpua/codex-quota/releases/download/v1.2.3/Codex-Quota-1.2.3-arm64.dmg")
-    precondition(updateDownloadURL(for: "v1.0.6")?.absoluteString == "https://github.com/ccpua/codex-quota/releases/download/v1.0.6/Codex-Quota-1.0.6-arm64.dmg")
+    precondition(updateDownloadURL(for: "1.2.3", architecture: "arm64")?.absoluteString == "https://github.com/ccpua/codex-quota/releases/download/v1.2.3/Codex-Quota-1.2.3-arm64.dmg")
+    precondition(updateDownloadURL(for: "v1.0.6", architecture: "x86_64")?.absoluteString == "https://github.com/ccpua/codex-quota/releases/download/v1.0.6/Codex-Quota-1.0.6-x86_64.dmg")
     precondition(updateDownloadURL(for: "../bad") == nil)
-    precondition(currentAppVersion == "1.1.2")
+    precondition(currentAppVersion == "1.1.3")
     let planSnapshot = QuotaSnapshot(["rateLimitsByLimitId": ["codex": ["planType": " Plus ", "primary": window(63, 10080)], "other": ["planType": "pro"]], "rateLimits": ["planType": "free"]])
     precondition(planSnapshot.planType == "plus" && planSnapshot.windows.first?.remaining == 37)
     precondition(QuotaSnapshot(["rateLimits": ["planType": "pro"]]).planType == "pro")

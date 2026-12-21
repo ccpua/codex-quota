@@ -1,7 +1,7 @@
 import AppKit
 
 var currentAppVersion: String {
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.2"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.3"
 }
 private let updateVersionEndpoint = URL(string: "https://assets-dev-1412625299.cos.ap-guangzhou.myqcloud.com/codex-quota/config/codex_reset_version")!
 private let updateDownloadBase = URL(string: "https://github.com/ccpua/codex-quota/releases/download/")!
@@ -28,11 +28,18 @@ struct AppVersion: Comparable, Equatable {
     }
 }
 
-func updateDownloadURL(for version: String) -> URL? {
+#if arch(x86_64)
+let updateArchitecture = "x86_64"
+#else
+let updateArchitecture = "arm64"
+#endif
+
+func updateDownloadURL(for version: String, architecture: String = updateArchitecture) -> URL? {
+    guard ["arm64", "x86_64"].contains(architecture) else { return nil }
     guard let version = AppVersion(version) else { return nil }
     return updateDownloadBase
         .appendingPathComponent(version.releaseTag, isDirectory: true)
-        .appendingPathComponent("Codex-Quota-\(version.string)-arm64.dmg")
+        .appendingPathComponent("Codex-Quota-\(version.string)-\(architecture).dmg")
 }
 
 final class UpdateClient {
@@ -81,7 +88,7 @@ final class UpdateClient {
                 let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("local.ming.codexquota/Updates", isDirectory: true)
                 try FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-                let destination = cacheRoot.appendingPathComponent("Codex-Quota-\(version.string)-arm64.dmg")
+                let destination = cacheRoot.appendingPathComponent("Codex-Quota-\(version.string)-\(updateArchitecture).dmg")
                 if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
                 try FileManager.default.moveItem(at: temporaryURL, to: destination)
                 result = .success(destination)

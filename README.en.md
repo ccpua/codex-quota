@@ -31,6 +31,7 @@ This version has not been notarized by Apple. If macOS blocks the first launch b
 
 Hover over the capsule to see details, or drag it to move. Right-click to check for updates, change the language, appearance, or refresh interval, or quit.
 
+
 ## Utilities
 
 Utilities offers Measure and Color Picker. Hover over either icon for details.
@@ -64,6 +65,8 @@ On a detected outage, the app quits and reopens the running AmneziaVPN applicati
 
 <details>
 <summary>Optional: install from source</summary>
+
+Run `zsh package_dmg.sh` to build separate `arm64` (Apple Silicon) and `x86_64` (Intel) disk images. The build targets macOS 13; Intel hardware and older macOS releases still need validation. Existing packages are not overwritten; set `CODEX_QUOTA_DIST_DIR` to choose an output directory.
 
 Requires Python 3.8+ and Xcode Command Line Tools (install with `xcode-select --install`). Run these commands in the project folder:
 
