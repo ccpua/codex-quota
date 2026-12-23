@@ -374,7 +374,8 @@ final class QuotaCapsuleView: NSView {
             visible: visible,
             animates: visible && animates,
             darkDial: effect == .classic && quotaIsDark(effectiveAppearance),
-            warning: effect == .classic && state.hasWarning
+            warning: effect == .classic && state.hasWarning,
+            showsPeriod: state.periodLabel != nil
         ))
         positionPeriodLabel()
     }

@@ -56,6 +56,7 @@ struct FloatingEffectFrame: Equatable {
     let animates: Bool
     var darkDial = true
     var warning = false
+    var showsPeriod = false
 }
 
 final class FloatingEffectRenderer: NSView {
@@ -87,13 +88,13 @@ final class FloatingEffectRenderer: NSView {
         let digits = artwork.label.compactMap(\.wholeNumberValue)
         let pixelNumber = artwork.effect == .pixel && !digits.isEmpty && digits.count == artwork.label.count
         let halfHeight: CGFloat = pixelNumber ? 3.5 * (digits.count < 3 ? 5.5 : 4.4) : artwork.glyph.height / 2
-        return bounds.midY + 6 * scale - halfHeight * scale
+        return bounds.midY + artwork.numberShift * scale - halfHeight * scale
     }
 
     var numberOffset: CGFloat {
         guard let artwork else { return 0 }
         let extent = artwork.radius + (artwork.effect == .classic ? 28 : 45)
-        return 6 * min(bounds.width, bounds.height) / (2 * extent)
+        return artwork.numberShift * min(bounds.width, bounds.height) / (2 * extent)
     }
 
     func update(_ frame: FloatingEffectFrame) {
@@ -105,7 +106,7 @@ final class FloatingEffectRenderer: NSView {
             previousFrameTime = nil
         }
         if old?.effect != frame.effect || old?.label != frame.label || old?.remaining != frame.remaining
-            || old?.darkDial != frame.darkDial || old?.warning != frame.warning {
+            || old?.darkDial != frame.darkDial || old?.warning != frame.warning || old?.showsPeriod != frame.showsPeriod {
             artwork = FloatingEffectArtwork(frame: frame)
             neon.artwork = artwork
             neon.elapsed = elapsed
@@ -195,6 +196,7 @@ private struct FloatingEffectArtwork {
     let effect: FloatingEffect
     let darkDial: Bool
     let warning: Bool
+    let numberShift: CGFloat
     let label: String
     let amount: CGFloat
     let line: CTLine
@@ -217,6 +219,7 @@ private struct FloatingEffectArtwork {
         label = frame.label
         darkDial = frame.darkDial
         warning = frame.warning
+        numberShift = frame.showsPeriod ? 6 : 0
         amount = CGFloat(frame.remaining) / 100
         let isPixel = effect == .pixel
         let enlarged = Int(frame.label).map { $0 < 100 } == true
@@ -239,7 +242,7 @@ private struct FloatingEffectArtwork {
     }
 
     func drawFace(in bounds: CGRect, context: CGContext) {
-        let paint = Painter(context: context, bounds: bounds, extent: radius + (effect == .classic ? 28 : 45))
+        let paint = Painter(context: context, bounds: bounds, extent: radius + (effect == .classic ? 28 : 45), numberShift: numberShift)
         defer { paint.finish() }
         switch effect {
         case .classic: classicFace(paint)
@@ -266,7 +269,7 @@ private struct FloatingEffectArtwork {
     }
 
     func drawNeon(in bounds: CGRect, context: CGContext, time: CGFloat) {
-        let paint = Painter(context: context, bounds: bounds, extent: radius + (effect == .classic ? 28 : 45))
+        let paint = Painter(context: context, bounds: bounds, extent: radius + (effect == .classic ? 28 : 45), numberShift: numberShift)
         defer { paint.finish() }
         switch effect {
         case .storm: stormNeon(paint, time: time)
@@ -295,6 +298,7 @@ private struct FloatingEffectArtwork {
     private struct Painter {
         let context: CGContext
         private let scale: CGFloat
+        let numberShift: CGFloat
         private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
         private static let emitterGradients: [UInt32: CGGradient] = {
             let colors: [UInt32] = [0x4edfff, 0xa581ff, 0xff6dea, 0xffb675,
@@ -311,8 +315,9 @@ private struct FloatingEffectArtwork {
             })
         }()
 
-        init(context: CGContext, bounds: CGRect, extent: CGFloat) {
+        init(context: CGContext, bounds: CGRect, extent: CGFloat, numberShift: CGFloat) {
             self.context = context
+            self.numberShift = numberShift
             scale = min(bounds.width, bounds.height) / (2 * extent)
             context.saveGState()
             context.translateBy(x: bounds.midX, y: bounds.midY)
@@ -471,7 +476,7 @@ private struct FloatingEffectArtwork {
             context.scaleBy(x: 1, y: -1)
             context.setFillColor(color(hex))
             context.textMatrix = .identity
-            context.textPosition = CGPoint(x: -glyph.midX, y: -glyph.midY + 6)
+            context.textPosition = CGPoint(x: -glyph.midX, y: -glyph.midY + numberShift)
             CTLineDraw(line, context)
             context.restoreGState()
         }
@@ -967,7 +972,7 @@ extension FloatingEffectArtwork {
             for (row, bits) in Self.numeralRows[digit].enumerated() {
                 for col in 0..<5 where bits & (1 << (4 - col)) != 0 {
                     let x = left + CGFloat(i * 6 + col) * pixel
-                    let y = (CGFloat(row) - 3.5) * pixel - 6
+                    let y = (CGFloat(row) - 3.5) * pixel - numberShift
                     paint.fill(CGRect(x: x, y: y, width: pixel, height: pixel), color: 0xe9ffd9)
                 }
             }

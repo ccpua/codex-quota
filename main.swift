@@ -1106,7 +1106,7 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
         }
         precondition(maxX > minX && maxY > minY, "The number must be visible")
         precondition(abs(minX + maxX - width + 1) <= 4 && abs(CGFloat(minY + maxY - height + 1) + offset * 4) <= 5,
-                     "The rendered number must be horizontally centered and shifted upward")
+                     "The rendered number must be centered at the expected position")
     }
     let expectedEffects = ["classic", "storm", "reactor", "aurora", "pixel",
                            "blackHole", "prism", "warpGate", "jellyfish", "foxfire"]
@@ -1155,6 +1155,14 @@ if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-previews"),
             delegate.surface.layoutSubtreeIfNeeded()
             precondition(capsule.displayedPeriodLabel == "5h" && capsule.bounds.contains(capsule.periodLabelFrame))
             precondition(abs(capsule.periodLabelFrame.maxY - renderer.numberBottom!) < 0.1)
+            let withPeriod = renderer.currentFrame!
+            var withoutPeriod = withPeriod
+            withoutPeriod.showsPeriod = false
+            renderer.update(withoutPeriod)
+            precondition(renderer.numberOffset == 0)
+            checkReadout(captureEffect(renderer), ink: ink, offset: 0)
+            renderer.update(withPeriod)
+            precondition(renderer.numberOffset > 0)
             if value == 100 {
                 precondition(rep.colorAt(x: 0, y: 0)!.alphaComponent == 0, "The corner must be transparent")
                 let image = rep.representation(using: .png, properties: [:])!
